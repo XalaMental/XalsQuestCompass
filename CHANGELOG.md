@@ -1,5 +1,31 @@
 # Xal's Quest Compass - Changelog
 
+## 2.0.0 - November 30, 2026
+
+---
+
+It started to bug me that my add-ons looked more like a Windows app than something that belongs in WoW, so I rebuilt how Quest Compass looks. The quest window is new from the ground up, there are two new styles, Stone and Scroll, next to the one I'm calling Bubble, and the owl got a job of its own as an on-screen arrow that walks you to your turn-in. I also tracked down why "This zone only" was hiding quests that were plainly ready. Thanks for being a part of the Xal family.
+
+### 🆕 New
+- A rebuilt quest window: one ready quest on its own card, nearest first, with a big distance readout and Navigate and Track buttons. Use the mouse wheel to flip through the rest. Route All and a "This zone only" switch sit at the bottom.
+- Three styles - Bubble (the default), Stone and Scroll - picked on the Skin tab, and each works with all six skins.
+- A new raised look for buttons, switches, sliders, dropdowns and settings cards.
+- The compass arrow: the owl in a ring with an arrow circling it, showing the way, the yards and the quest name. Your walk is drawn on the world map and minimap as a line or dots. Needs the Shortest Path Forever addon.
+- A TomTom switch, so you can choose between TomTom and the compass arrow.
+- A redrawn floating icon: dim when nothing is ready, glowing with a count when something is.
+
+### 🔄 Changed
+- The floating icon is now the only minimized view; the minimized bar option is gone.
+- The pop-out actions menu is gone, along with Navigate to Nearest, Track All and Untrack All. `/xqc nav` still takes you to the nearest quest.
+
+### 🔧 Fixed
+- "This zone only" no longer hides ready quests in your zone.
+- On WoW Forever and Classic, quests in your zone now sort nearest first, and Forever now remembers turn-in spots so distances keep working after you leave.
+- Navigate finds the turn-in in more cases.
+- Updated how money rewards are shown in the quest preview, to avoid an error on newer game clients.
+- The floating icon can no longer sit off the edge of the screen.
+- Route All finds your ready quests again.
+
 ## 1.11.0 - November 15, 2026
 
 ---
