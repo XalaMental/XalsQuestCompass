@@ -16,10 +16,6 @@ XQC = XQC or {}
 -- Colors
 -------------------------------------------------
 local GOLD = { 1, 0.82, 0 }
-local GREEN = { 0.4, 1, 0.4 }
-local LIGHT_BLUE = { 0.55, 0.8, 1 }
-local GREY = { 0.6, 0.6, 0.6 }
-local MUTED_GREY = { 0.588, 0.569, 0.659 } -- #9691a8, confirmed mockup color for the quest row's distance/tag text
 local MOCKUP_GREEN = { 0.11, 0.56, 0.31 } -- darkened from #2ecc71 (2026-09-02, still too light) - GREEN above is brighter/lighter, wrong for this row
 local ZONE_BLUE = { 0.00, 0.44, 0.87 } -- #0070DD, Blizzard's standard shaman class color
 
@@ -208,7 +204,6 @@ local defaults = {
 	customFontColor = { 1, 0.82, 0 },
 	elvuiSkinning = false,
 	fadeWhenEmpty = true,
-	compactStyle = "icon", -- "icon" (default) or "bar" (the original minimized bar)
 	iconPos = { x = -300, y = 250 },
 	iconSize = 64,
 	windowScale = 0.7,
@@ -216,6 +211,10 @@ local defaults = {
 	autoAccept = false,
 	readySound = false,
 	skin = "ember", -- the colors every window uses (XalsSkins.lua)
+	style = "bubble", -- the shape of every window: bubble, stone or scroll (XalsStyles.lua)
+	useTomTom = true, -- Navigate goes to TomTom when it's installed
+	compassArrow = true, -- our own arrow (Arrow.lua), needs Shortest Path Forever
+	pathStyle = "line", -- how the walk is drawn on the maps: "line" or "dots"
 }
 
 local function InitDB()
@@ -227,6 +226,7 @@ local function InitDB()
 	end
 	-- Applied here, before any window is built, so everything picks it up.
 	XalsQuestCompassDB.skin = XQC.BrandStyle.ApplySkin(XalsQuestCompassDB.skin)
+	XalsQuestCompassDB.style = XQC.BrandStyle.ApplyStyle(XalsQuestCompassDB.style)
 end
 
 -------------------------------------------------
@@ -234,44 +234,12 @@ end
 -------------------------------------------------
 local QTT -- main frame
 local optionsPanel
-local rows = {}
-local ROW_WIDTH = 328 -- fallback used before the frame exists
+local CreateMainFrame, CreateCompactIcon -- forward-declared; XQC.ApplySkinLive rebuilds both
 local lastReadyCount = 0
 local currentNavQuestID = nil -- which quest we're currently pointing the player toward
 local currentDisplayIndex = 1 -- which ready quest (1 = closest) is currently shown in the single-quest display
 local UpdateRouteFooter -- forward-declared; assigned in the Route planning section, called from RefreshList
 local RefreshList -- forward-declared; assigned below, called from XQC.ToggleMinimized (defined earlier in the file)
-
--- Row width tracks the actual visible quest display area, so resizing the
--- window never clips row content again. Derived from QTT's own width (set
--- explicitly via SetSize, so it's always reliable) rather than questArea's
--- anchor-computed width, which can still read 0 the first time RefreshList
--- runs right after login - before WoW's layout pass resolves it - leaving
--- the row's text and background zero-width and invisible.
-local function GetRowWidth()
-	if QTT then
-		return QTT:GetWidth() - (2 * XQC.BrandStyle.SAFE_MARGIN)
-	end
-	return ROW_WIDTH
-end
-
--- Auto-width: whichever is naturally wider, the header (title/count/Close)
--- or the row's own default width, wins - both the header and the row are
--- anchored to the same window width, so Close always lines up directly
--- above Track/Navigate instead of drifting independently (confirmed
--- 2026-09-02). Computed from each element's own rendered width, not from
--- Close's on-screen position - Close is fixed to the window's right margin
--- (matching Track/Navigate below it), so its position doesn't reflect how
--- much room the header actually needs. Called from RefreshList in BOTH the
--- minimized and expanded paths - minimized used to skip this entirely,
--- which is why the count text and Close overlapped once minimized.
-local function SyncWindowWidth()
-	if not QTT then return end
-	local SAFE_MARGIN = XQC.BrandStyle.SAFE_MARGIN
-	local headerNaturalWidth = SAFE_MARGIN + QTT.title:GetWidth() + 10
-		+ QTT.countText:GetWidth() + 14 + QTT.closeBtn:GetWidth() + SAFE_MARGIN
-	QTT:SetWidth(math.max(defaults.width, headerNaturalWidth))
-end
 
 -------------------------------------------------
 -- Custom font objects
@@ -302,21 +270,6 @@ rowNameFontObj:SetShadowColor(0, 0, 0, 1)
 local rowBodyFontObj = CreateFont("XalsQuestCompassRowBodyFont")
 rowBodyFontObj:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\Inter-Regular.ttf", 12, "")
 
--- Header count text ("1/1 ready") - same Inter Regular as rowBodyFontObj,
--- but WITH a shadow baked directly into the font object. A shadow set as a
--- per-instance override on the countText FontString (after SetFontObject)
--- never rendered at all, at any offset/color, confirmed 2026-09-02 - this
--- client only honors shadow settings baked into the font object itself for
--- a font-object-linked FontString, not instance-level overrides.
-local headerCountFontObj = CreateFont("XalsQuestCompassHeaderCountFont")
--- 14, not 12 - at a reduced window scale (the size slider), a 12px font
--- shrinks small enough that texture minification visibly washes its color
--- out toward white (confirmed via pixel sampling: the intended color
--- rendered as RGB 160,255,255 on screen instead of the actual 87,221,255
--- set in code) - a bigger base size survives that scaling with less blur.
-headerCountFontObj:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\Inter-Regular.ttf", 14, "")
-headerCountFontObj:SetShadowOffset(1, -1)
-headerCountFontObj:SetShadowColor(0, 0, 0, 1)
 
 local function ApplyFontSettings()
 	local opt = GetFontOption(XalsQuestCompassDB.fontKey)
@@ -349,6 +302,12 @@ local function GetDefaultTitleColor()
 		return GetPlayerClassColor()
 	end
 	local c = XalsQuestCompassDB.customFontColor or GOLD
+	-- The untouched default (gold) follows the skin's text color, so titles stay
+	-- readable on the light skin; any color the player picks is used as is.
+	if c[1] == 1 and c[2] == 0.82 and c[3] == 0 then
+		local body = XQC.BrandStyle.BODY_COLOR
+		return body[1], body[2], body[3]
+	end
 	return c[1], c[2], c[3]
 end
 
@@ -356,18 +315,50 @@ end
 -- Small UI helpers
 -------------------------------------------------
 
--- Brand.DrawDivider takes a fixed x/y/width, but call sites here each anchor
--- their own divider differently (TOPLEFT/TOPRIGHT, BOTTOMLEFT/BOTTOMRIGHT) -
--- so this keeps the flexible "return a texture, caller anchors it" shape
--- while matching Brand's actual color/thickness.
+-- A rounded bar divider (Xals3D); the caller sets its own anchors and width.
 local function CreateDivider(parent)
-	local Brand = XQC.BrandStyle
-	local line = parent:CreateTexture(nil, "ARTWORK")
-	line:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
-	PixelUtil.SetHeight(line, Brand.LINE_THICKNESS)
-	return line
+	return XQC.BrandStyle.DrawDivider(parent, 0, 0, 1)
 end
 
+-- The two colors this file draws for itself, from the current skin by the same
+-- rules Xals3D.lua uses, so every skin gets them.
+local function RingColor()
+	local Brand = XQC.BrandStyle
+	local h, l = Brand.HEADER_COLOR, Brand.DIVIDER_COLOR
+	local r, g, b = h[1] + (l[1] - h[1]) * 0.3, h[2] + (l[2] - h[2]) * 0.3, h[3] + (l[3] - h[3]) * 0.3
+	if not Brand.IS_LIGHT then
+		local light = 0.299 * r + 0.587 * g + 0.114 * b
+		if light < 0.30 then
+			local t = (0.30 - light) / (1 - light)
+			r, g, b = r + (1 - r) * t, g + (1 - g) * t, b + (1 - b) * t
+		end
+	end
+	return r, g, b
+end
+
+-- A raised card's fill: a shade apart from the surface it sits on.
+local function CardColor()
+	local Brand = XQC.BrandStyle
+	local w, p = Brand.BG, Brand.PANEL_COLOR
+	if math.abs(w[1] - p[1]) + math.abs(w[2] - p[2]) + math.abs(w[3] - p[3]) < 0.01 then
+		return w[1] + (1 - w[1]) * 0.07, w[2] + (1 - w[2]) * 0.07, w[3] + (1 - w[3]) * 0.07, 1
+	end
+	local to, t = 0, 0.08
+	if Brand.IS_LIGHT then to, t = 1, 0.12 end
+	return p[1] + (to - p[1]) * t, p[2] + (to - p[2]) * t, p[3] + (to - p[3]) * t, 1
+end
+
+-- Xals3D.lua replaces Brand.MakeButton; this keeps the optional ElvUI Skinning
+-- setting working for buttons on top of it.
+do
+	local Brand = XQC.BrandStyle
+	local Make3DButton = Brand.MakeButton
+	function Brand.MakeButton(parent, text, w, h, onClick)
+		local S = Brand.GetElvUISkins()
+		if S then return Brand.MakeButtonElvUI(S, parent, text, w, h, onClick) end
+		return Make3DButton(parent, text, w, h, onClick)
+	end
+end
 -------------------------------------------------
 -- Helpers
 -------------------------------------------------
@@ -407,7 +398,8 @@ local function AddRewardPreviewLines(tooltip, questID)
 
 	local money = GetQuestLogRewardMoney(questID)
 	if money and money > 0 then
-		tooltip:AddLine(GetCoinTextureString(money), 1, 0.82, 0)
+		local coinText = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+		tooltip:AddLine(coinText(money), 1, 0.82, 0)
 		addedAny = true
 	end
 
@@ -505,29 +497,43 @@ local function ForeverApplyDistance(info, questID, playerMapID, x, y)
 	end
 end
 
--- Gets the map and normalized (0-1) coordinates of a quest's next
--- waypoint (its turn-in location once it's ready), for building a
--- TomTom-style waypoint command.
-local function GetQuestWaypointCoords(questID)
-	if USE_MAP_LOCATION then
-		-- Only works for quests in the player's current zone - see
-		-- Compat_GetQuestMapXY. A quest elsewhere returns nil here and
-		-- NavigateToQuest below falls back to the SuperTrack-equivalent arrow,
-		-- which needs no coordinates and works regardless of zone.
-		local uiMapID = C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
-		local x, y = Compat_GetQuestMapXY(questID, uiMapID)
-		if not uiMapID or not x then
-			local spot = IS_FOREVER and XalsQuestCompassDB.questSpots and XalsQuestCompassDB.questSpots[questID]
-			if spot then return spot.m, spot.mx, spot.my end
-			return nil
-		end
-		return uiMapID, x, y
-	end
-	local ok, uiMapID = pcall(C_QuestLog.GetNextWaypoint, questID)
-	if not ok or not uiMapID then return nil end
-	local ok2, x, y = pcall(C_QuestLog.GetNextWaypointForMap, questID, uiMapID)
-	if not ok2 or not x or not y then return nil end
+-- The quest's pin on one map, if that map has it.
+local function QuestPinOn(questID, uiMapID)
+	if not (uiMapID and uiMapID > 0 and C_QuestLog.GetQuestsOnMap) then return nil end
+	local x, y = Compat_GetQuestMapXY(questID, uiMapID)
+	if not x or (x == 0 and y == 0) then return nil end
 	return uiMapID, x, y
+end
+
+-- Gets the map and normalized (0-1) coordinates of a quest's turn-in, for
+-- TomTom, the compass arrow and Route All. The game answers in different ways
+-- depending on the client and where the quest is, so each is tried in turn:
+-- its next waypoint (usually empty for a turn-in in your own zone), the
+-- quest's pin on your map, its pin on the quest's own map, and on clients
+-- without the distance API, the spot remembered from an earlier visit.
+local function GetQuestWaypointCoords(questID)
+	if not USE_MAP_LOCATION then
+		local ok, uiMapID = pcall(C_QuestLog.GetNextWaypoint, questID)
+		if ok and uiMapID then
+			local ok2, x, y = pcall(C_QuestLog.GetNextWaypointForMap, questID, uiMapID)
+			if ok2 and x and y then return uiMapID, x, y end
+		end
+	end
+
+	local m, x, y = QuestPinOn(questID, C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player"))
+	if m then return m, x, y end
+
+	if GetQuestUiMapID then
+		local ok, ownMap = pcall(GetQuestUiMapID, questID)
+		if ok then
+			m, x, y = QuestPinOn(questID, ownMap)
+			if m then return m, x, y end
+		end
+	end
+
+	local spot = IS_FOREVER and XalsQuestCompassDB.questSpots and XalsQuestCompassDB.questSpots[questID]
+	if spot then return spot.m, spot.mx, spot.my end
+	return nil
 end
 
 -- If TomTom is installed, this fires its actual /way chat command
@@ -551,22 +557,52 @@ local function SendTomTomWaypoint(questID, title)
 	return true
 end
 
--- Points the player toward the given quest's turn-in. Prefers TomTom's
--- own waypoint (if TomTom is installed) since it's the better nav
--- experience; otherwise falls back to WoW's built-in SuperTrack arrow
--- (appears near the minimap, shows live distance, rotates to point the
--- way -- the same system used for world quests/treasures).
+-- Whether the game's own tracking was pointed by us, so only ours is cleared.
+local usingGameMarker = false
+
+local function ClearGameMarker()
+	if usingGameMarker then
+		usingGameMarker = false
+		Compat_SetSuperTracked(nil)
+	end
+end
+
+-- Says in chat why the arrow couldn't start, when Shortest Path is installed.
+local function StartCompassArrow(questID, title)
+	if not XalsQuestCompassDB.compassArrow then return false end
+	local loaded = C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("ShortestPathForever")
+	if not (loaded or XQC.Arrow.Available()) then return false end
+	local started, why = false, "no location is known for this quest"
+	local uiMapID, x, y = GetQuestWaypointCoords(questID)
+	if uiMapID then
+		started, why = XQC.Arrow.Start(questID, uiMapID, x, y, title or "Quest")
+	end
+	if not started then
+		print("|cff33ff99Xal's Quest Compass:|r The compass arrow couldn't start: " .. why .. ".")
+	end
+	return started
+end
+
+-- Points the player toward the given quest's turn-in: TomTom's waypoint when
+-- that setting is on and TomTom is installed, else our compass arrow (it needs
+-- Shortest Path Forever), else WoW's built-in tracking arrow.
 local function NavigateToQuest(questID, title)
 	if not questID then return end
 
-	local usedTomTom = SendTomTomWaypoint(questID, title)
-	if not usedTomTom then
+	ClearGameMarker()
+	local usedTomTom = XalsQuestCompassDB.useTomTom and SendTomTomWaypoint(questID, title)
+	local usedArrow = not usedTomTom and StartCompassArrow(questID, title)
+	if not usedArrow then XQC.Arrow.Stop() end
+	if not (usedTomTom or usedArrow) then
 		Compat_SetSuperTracked(questID)
+		usingGameMarker = true
 	end
 	currentNavQuestID = questID
 
 	if usedTomTom then
 		print(string.format("|cff33ff99Xal's Quest Compass:|r Sent a TomTom waypoint for |cffffff00%s|r.", title or "quest"))
+	elseif usedArrow then
+		print(string.format("|cff33ff99Xal's Quest Compass:|r Navigating to |cffffff00%s|r.", title or "quest"))
 	else
 		print(string.format("|cff33ff99Xal's Quest Compass:|r Navigating to |cffffff00%s|r. Look for the arrow next to your minimap.", title or "quest"))
 	end
@@ -575,13 +611,46 @@ end
 -- Clicking Navigate a second time on the quest already being navigated to
 -- turns it off instead of just re-sending the same waypoint/SuperTrack call.
 local function StopNavigating()
-	Compat_SetSuperTracked(nil)
+	XQC.Arrow.Stop()
+	ClearGameMarker()
 	currentNavQuestID = nil
 end
 
 -------------------------------------------------
 -- Data
 -------------------------------------------------
+
+-- True when a quest belongs to the zone the player is in, for "This zone
+-- only". The quest log files many quests under a part of a zone (Coldridge
+-- Valley and Anvilmar are both in Dun Morogh), so any one of these counts:
+-- its heading is the zone or the part the player is standing in, it has a pin
+-- on the player's map (or the zone map above a smaller one), or its waypoint or
+-- own map is the player's.
+local function QuestIsInThisZone(questID, header, playerMapID, playerZoneName)
+	if header then
+		local part = GetSubZoneText and GetSubZoneText()
+		if header == playerZoneName or (part ~= "" and header == part) then return true end
+	end
+
+	if C_QuestLog.GetQuestsOnMap then
+		if Compat_GetQuestMapXY(questID, playerMapID) then return true end
+		local map = C_Map.GetMapInfo(playerMapID)
+		local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone
+		if map and zoneType and map.mapType > zoneType and Compat_GetQuestMapXY(questID, map.parentMapID) then
+			return true
+		end
+	end
+
+	if C_QuestLog.GetNextWaypoint then
+		local ok, waypointMapID = pcall(C_QuestLog.GetNextWaypoint, questID)
+		if ok and waypointMapID == playerMapID then return true end
+	end
+	if GetQuestUiMapID then
+		local ok, ownMapID = pcall(GetQuestUiMapID, questID)
+		if ok and ownMapID == playerMapID then return true end
+	end
+	return false
+end
 
 -- Returns a sorted list (nearest first) of quest-info tables for every
 -- quest in the quest log that is currently complete (ready to hand in).
@@ -630,10 +699,12 @@ local function GetTurnInQuests(forceAllZones)
 				-- all on Classic (see Compat_GetQuestMapXY) - everything else
 				-- falls into the same "no data" bucket as retail's off-continent
 				-- case, both here and in the sort below.
-				local x, y = playerMapID and Compat_GetQuestMapXY(questID, playerMapID)
+				local x, y
+				if playerMapID then x, y = Compat_GetQuestMapXY(questID, playerMapID) end
 				if x and y then
 					local pos = C_Map.GetPlayerMapPosition(playerMapID, "player")
-					local px, py = pos and pos:GetXY()
+					local px, py
+					if pos then px, py = pos:GetXY() end
 					if px and py then
 						local dx, dy = x - px, y - py
 						info.ttt_classicSameZone = true
@@ -644,11 +715,10 @@ local function GetTurnInQuests(forceAllZones)
 					pcall(ForeverApplyDistance, info, questID, playerMapID, x, y)
 				end
 
-				local include = true
-				if zoneOnly and playerMapID and not info.ttt_classicSameZone then
-					include = false
+				if not (zoneOnly and playerMapID) or info.ttt_classicSameZone
+					or QuestIsInThisZone(questID, currentHeaderName, playerMapID, playerZoneName) then
+					table.insert(quests, info)
 				end
-				if include then table.insert(quests, info) end
 			else
 				local dOk, distSq, onContinent = pcall(C_QuestLog.GetDistanceSqToQuest, questID)
 				if dOk then
@@ -675,28 +745,12 @@ local function GetTurnInQuests(forceAllZones)
 					end
 				end
 
-				local include = true
-				if zoneOnly and playerMapID then
-					-- Zone-only means zone-only - if nothing here can actually
-					-- confirm the quest is in the player's current zone, it's
-					-- excluded, not shown "just in case." Checks the quest log's
-					-- own zone header first (known right here, no API call, and
-					-- it's what the row itself displays as its zone tag - so the
-					-- filter can never disagree with what's on screen), then
-					-- GetNextWaypoint as a second, independent confirmation.
-					include = false
-					if info.zoneName and playerZoneName and info.zoneName == playerZoneName then
-						include = true
-					end
-					if not include then
-						local wOk, waypointMapID = pcall(C_QuestLog.GetNextWaypoint, questID)
-						if wOk and waypointMapID and waypointMapID == playerMapID then
-							include = true
-						end
-					end
+				-- Zone-only means zone-only: a quest nothing can place in
+				-- this zone is left out.
+				if not (zoneOnly and playerMapID)
+					or QuestIsInThisZone(questID, currentHeaderName, playerMapID, playerZoneName) then
+					table.insert(quests, info)
 				end
-
-				if include then table.insert(quests, info) end
 			end
 		end
 	end
@@ -738,118 +792,106 @@ local function GetTurnInQuests(forceAllZones)
 
 	return quests
 end
+XQC.GetReadyQuests = GetTurnInQuests
 
 -------------------------------------------------
--- Rows
+-- Quest card
 -------------------------------------------------
+-- One ready quest at a time on a raised card (closest first); the mouse wheel
+-- over the card flips through the others.
 
-local TOP_PADDING = 5
-local BOTTOM_PADDING = 6
-local MIN_ROW_HEIGHT = 36
-local QUEST_AREA_TOP = 52 -- distance from QTT's top to questArea's top (header is now one line, not two)
-local QUEST_AREA_BOTTOM = 44 -- distance from QTT's bottom to questArea's bottom (room for the chevron/route status strip)
+local WINDOW_WIDTH = 360
+local CARD_WIDTH = WINDOW_WIDTH - 32
+local BODY_TOP = 58 -- from the window's top to the card's top (title + header bar)
+local CARD_PAD = 14
+local EMPTY_CARD_HEIGHT = 74
+local MAX_DOTS = 12
 
--- Same treatment as Xpedited Routes' Gather Tally redesign (confirmed
--- 2026-09-02, "totally follow the same styling as we did in routes"): each
--- row is its own standalone popup - a gradient fading to transparent
--- instead of a flat/zebra background. No border - the confirmed mockup's
--- .qc-row only ever had the gradient, nothing else.
+local function SaveWindowPoint()
+	local point, _, relPoint, x, y = QTT:GetPoint()
+	XalsQuestCompassDB.point = { point, relPoint, x, y }
+end
 
-local function CreateRow(parent, index)
-	local row = CreateFrame("Frame", nil, parent)
-	row:SetSize(GetRowWidth(), MIN_ROW_HEIGHT)
-	row:SetClipsChildren(false)
-	row:EnableMouse(true)
-	row:EnableMouseWheel(true) -- was missing - OnMouseWheel below never fired without this (confirmed 2026-09-02)
+local function CreateCard(parent)
+	local Brand = XQC.BrandStyle
+	local card = CreateFrame("Frame", nil, parent)
+	card:SetSize(CARD_WIDTH, EMPTY_CARD_HEIGHT)
+	card:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, 0)
+	card:EnableMouse(true)
+	card:EnableMouseWheel(true)
+	-- The card covers most of the window, so Shift+drag has to work on it too.
+	card:RegisterForDrag("LeftButton")
+	card:SetScript("OnDragStart", function() if IsShiftKeyDown() then QTT:StartMoving() end end)
+	card:SetScript("OnDragStop", function() QTT:StopMovingOrSizing(); SaveWindowPoint() end)
 
-	-- Gradient instead of the old flat/zebra background - solid-ish under
-	-- the Track/Navigate links on the right, fading to fully transparent on
-	-- the left. SetGradient needs an actual base texture assigned first -
-	-- confirmed against BetterBags' own working item-row highlight, which
-	-- calls SetTexture("Interface/Buttons/WHITE8x8") before SetGradient.
-	-- Without that, the texture has nothing to render the gradient onto.
-	local bg = row:CreateTexture(nil, "BACKGROUND")
-	bg:SetAllPoints()
-	bg:SetTexture("Interface/Buttons/WHITE8x8")
-	bg:SetGradient("HORIZONTAL", CreateColor(0.08, 0.06, 0.04, 0.4), CreateColor(0.08, 0.06, 0.04, 0.98))
-	row.bg = bg
+	local fill = card:CreateTexture(nil, "BACKGROUND")
+	fill:SetAllPoints()
+	fill:SetColorTexture(CardColor())
+	Brand.Rim(card, "tileOn", card, 4, 16)
 
-	local hoverBg = row:CreateTexture(nil, "BACKGROUND", nil, 1)
-	hoverBg:SetAllPoints()
-	hoverBg:SetColorTexture(1, 0.82, 0, 0.06)
-	hoverBg:Hide()
-	row.hoverBg = hoverBg
-
-	-- Track/Navigate stack vertically at the top right (Track above
-	-- Navigate) - not side by side. Matches the confirmed mockup exactly;
-	-- they were wrongly placed side by side before. No ready-check icon;
-	-- the confirmed mockup has none.
-	local trackBtn = XQC.BrandStyle.MakeLinkButton(row)
-	trackBtn:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -2)
-	trackBtn:SetScript("OnClick", function(self)
-		local parentRow = self:GetParent()
-		if not parentRow.questID then return end
-		local watchType = Compat_GetQuestWatchType(parentRow.questID)
-		if watchType then
-			Compat_RemoveQuestWatch(parentRow.questID)
-		else
-			Compat_AddQuestWatch(parentRow.questID)
-		end
-	end)
-	row.trackBtn = trackBtn
-
-	local navBtn = XQC.BrandStyle.MakeLinkButton(row)
-	-- MakeLinkButton's own hit-box is a fixed 20px tall even though the text
-	-- itself is smaller, so anchoring edge-to-edge (0 offset) still left a
-	-- visible gap - pulled up to cancel that built-in padding instead.
-	navBtn:SetPoint("TOPRIGHT", trackBtn, "BOTTOMRIGHT", 0, 7)
-	navBtn:SetScript("OnClick", function(self)
-		local parentRow = self:GetParent()
-		if not parentRow.questID then return end
-		if currentNavQuestID == parentRow.questID then
-			StopNavigating()
-		else
-			NavigateToQuest(parentRow.questID, parentRow.title:GetText())
-		end
-		RefreshList()
-	end)
-	row.navBtn = navBtn
-
-	-- Distance -- in line with the title (between it and Track, the top
-	-- item of the stacked links), not stacked below the zone name anymore.
-	-- Created before title so title's own RIGHT anchor can stop short of it.
-	local distText = row:CreateFontString(nil, "OVERLAY")
-	distText:SetFontObject(rowBodyFontObj)
-	distText:SetPoint("TOPRIGHT", trackBtn, "TOPLEFT", -8, -2)
+	-- Distance, big, on the title's line.
+	local distText = card:CreateFontString(nil, "OVERLAY")
+	distText:SetFont(Brand.TITLE_FONT_PATH, 22, "")
+	distText:SetTextColor(Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3], 1)
+	if not Brand.IS_LIGHT then
+		distText:SetShadowOffset(2, -2)
+		distText:SetShadowColor(0, 0, 0, 1)
+	end
+	distText:SetPoint("TOPRIGHT", card, "TOPRIGHT", -CARD_PAD, -CARD_PAD)
 	distText:SetJustifyH("RIGHT")
-	distText:SetTextColor(MUTED_GREY[1], MUTED_GREY[2], MUTED_GREY[3])
-	row.distText = distText
+	card.distText = distText
 
-	-- Quest title -- wraps onto a second line instead of clipping, stopping
-	-- short of the distance text so long titles don't run under it. 2px
-	-- left inset so the text isn't sitting flush against the row's own
-	-- background edge.
-	local title = row:CreateFontString(nil, "OVERLAY")
+	local title = card:CreateFontString(nil, "OVERLAY")
 	title:SetFontObject(rowNameFontObj)
-	title:SetPoint("TOPLEFT", 4, -2)
-	title:SetPoint("RIGHT", distText, "LEFT", -8, 0)
+	title:SetPoint("TOPLEFT", card, "TOPLEFT", CARD_PAD, -CARD_PAD)
 	title:SetJustifyH("LEFT")
 	title:SetWordWrap(true)
 	title:SetMaxLines(2)
-	title:SetTextColor(GetDefaultTitleColor())
-	row.title = title
+	card.title = title
 
-	-- Zone name, bracketed, directly under the title - its own line, left
-	-- only, nothing anchored off its right edge anymore.
-	local zoneText = row:CreateFontString(nil, "OVERLAY")
+	local zoneText = card:CreateFontString(nil, "OVERLAY")
 	zoneText:SetFontObject(rowBodyFontObj)
-	zoneText:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
+	zoneText:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -3)
 	zoneText:SetJustifyH("LEFT")
-	zoneText:SetTextColor(MUTED_GREY[1], MUTED_GREY[2], MUTED_GREY[3])
-	row.zoneText = zoneText
+	zoneText:SetTextColor(Brand.DESC_COLOR[1], Brand.DESC_COLOR[2], Brand.DESC_COLOR[3])
+	card.zoneText = zoneText
 
-	row:SetScript("OnEnter", function(self)
-		self.hoverBg:Show()
+	local bar = Brand.DrawDivider(card, 0, 0, 1)
+	card.bar = bar
+
+	local buttonWidth = math.floor((CARD_WIDTH - CARD_PAD * 2 - 10) / 2)
+	local navBtn = Brand.MakeButton(card, "Navigate", buttonWidth, 28, function()
+		if not card.questID then return end
+		if currentNavQuestID == card.questID then
+			StopNavigating()
+		else
+			NavigateToQuest(card.questID, card.title:GetText())
+		end
+		RefreshList()
+	end)
+	navBtn:SetPoint("BOTTOMLEFT", card, "BOTTOMLEFT", CARD_PAD, 12)
+	card.navBtn = navBtn
+
+	local trackBtn = Brand.MakeButton(card, "Track", buttonWidth, 28, function()
+		if not card.questID then return end
+		if Compat_GetQuestWatchType(card.questID) then
+			Compat_RemoveQuestWatch(card.questID)
+		else
+			Compat_AddQuestWatch(card.questID)
+		end
+		RefreshList()
+	end)
+	trackBtn:SetPoint("BOTTOMRIGHT", card, "BOTTOMRIGHT", -CARD_PAD, 12)
+	card.trackBtn = trackBtn
+
+	local emptyText = card:CreateFontString(nil, "OVERLAY")
+	emptyText:SetFontObject(rowNameFontObj)
+	emptyText:SetPoint("CENTER", card, "CENTER", 0, 0)
+	emptyText:SetTextColor(Brand.DESC_COLOR[1], Brand.DESC_COLOR[2], Brand.DESC_COLOR[3])
+	emptyText:SetText("No quests ready to turn in")
+	card.emptyText = emptyText
+
+	card:SetScript("OnEnter", function(self)
 		if not self.questID then return end
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
 		GameTooltip:SetText(self.title:GetText() or "", 1, 1, 1)
@@ -858,143 +900,116 @@ local function CreateRow(parent, index)
 		GameTooltip:AddLine("Navigate points the on-screen arrow at it.", 0.7, 0.7, 0.7, true)
 		GameTooltip:Show()
 	end)
-	row:SetScript("OnLeave", function(self)
-		self.hoverBg:Hide()
-		GameTooltip:Hide()
-	end)
+	card:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-	return row
+	return card
 end
 
--- Updates row content and returns the row's required height, so the
--- caller can stack rows with variable heights when a title wraps.
-local function UpdateRow(row, info)
-	row.questID = info.questID
-	row.title:SetText(info.title or "Unknown Quest")
-	row.zoneText:SetText(info.zoneName and ("[" .. info.zoneName .. "]") or "")
+-- Fills the card (nil = the empty message) and returns the height it needs.
+local function UpdateCard(card, info)
+	card.questID = info and info.questID or nil
+	local has = info ~= nil
+	card.emptyText:SetShown(not has)
+	card.title:SetShown(has)
+	card.zoneText:SetShown(has)
+	card.distText:SetShown(has)
+	card.bar:SetShown(has)
+	card.navBtn:SetShown(has)
+	card.trackBtn:SetShown(has)
+	if not has then
+		card:SetHeight(EMPTY_CARD_HEIGHT)
+		return EMPTY_CARD_HEIGHT
+	end
 
-	-- Daily/weekly quests still reset even once ready to turn in - warn
-	-- inline once under an hour left so a stale one doesn't reset on you.
-	local distLine = FormatDistance(info)
+	local distance = FormatDistance(info)
+	if distance ~= "far away" then distance = distance:gsub(" away$", "") end
+	card.distText:SetText(distance)
+
+	local distanceWidth = card.distText:GetStringWidth() or 0
+	card.title:SetWidth(CARD_WIDTH - CARD_PAD * 2 - distanceWidth - 10)
+	card.title:SetText(info.title or "Unknown Quest")
+
+	-- Daily/weekly quests still reset even once ready to turn in - warn once
+	-- under an hour is left so a stale one doesn't reset on you.
+	local zoneLine = info.zoneName or ""
 	if info.minutesLeft and info.minutesLeft <= 60 then
-		distLine = distLine .. string.format("  |cffff5555(resets in %dm)|r", info.minutesLeft)
+		zoneLine = zoneLine .. string.format("  |cffff5555resets in %dm|r", info.minutesLeft)
 	end
-	row.distText:SetText(distLine)
+	card.zoneText:SetText(zoneLine)
 
-	local watchType = Compat_GetQuestWatchType(info.questID)
-	local isTracked = watchType and true or false
-	if isTracked then
-		row.trackBtn:SetLabel("Tracking", MOCKUP_GREEN)
-	else
-		row.trackBtn:SetLabel("Track", GREY)
-	end
+	local isTracked = Compat_GetQuestWatchType(info.questID) and true or false
+	local isNavigating = (currentNavQuestID and currentNavQuestID == info.questID) and true or false
+	card.navBtn.label:SetText(isNavigating and "Navigating" or "Navigate")
+	card.navBtn:SetSelected(true) -- the card's main action always wears the lit pill
+	card.trackBtn.label:SetText(isTracked and "Tracking" or "Track")
+	card.trackBtn:SetSelected(isTracked)
 
-	local isNavigating = currentNavQuestID and currentNavQuestID == info.questID
-	if isNavigating then
-		row.navBtn:SetLabel("Navigating", MOCKUP_GREEN)
-	else
-		row.navBtn:SetLabel("Navigate", GOLD)
-	end
-
-	-- Title turns green whenever the quest is tracked or being navigated to
-	-- - either one counts as "you're actively on this quest." The row's
-	-- chamfered border always matches this same color, same idea as Gather
-	-- Tally's border-matches-item-quality-color pattern.
-	local titleR, titleG, titleB
 	if isTracked or isNavigating then
-		titleR, titleG, titleB = MOCKUP_GREEN[1], MOCKUP_GREEN[2], MOCKUP_GREEN[3]
+		card.title:SetTextColor(MOCKUP_GREEN[1], MOCKUP_GREEN[2], MOCKUP_GREEN[3])
 	else
-		titleR, titleG, titleB = GetDefaultTitleColor()
+		card.title:SetTextColor(GetDefaultTitleColor())
 	end
-	row.title:SetTextColor(titleR, titleG, titleB)
 
-	-- Distance no longer adds its own stacked line - it sits on the title's
-	-- own line now - so the height math drops the CONTROL_GAP+
-	-- CONTROL_LINE_HEIGHT term that used to reserve room for it.
-	local titleHeight = row.title:GetStringHeight() or 16
-	local zoneHeight = row.zoneText:GetStringHeight() or 12
-	local rowHeight = TOP_PADDING + titleHeight + 2 + zoneHeight + BOTTOM_PADDING
-	row:SetHeight(rowHeight)
+	local textHeight = (card.title:GetStringHeight() or 16) + 3 + (card.zoneText:GetStringHeight() or 12)
+	textHeight = math.max(textHeight, 28)
+	card.bar:ClearAllPoints()
+	card.bar:SetPoint("TOPLEFT", card, "TOPLEFT", CARD_PAD - 4, -(CARD_PAD + textHeight + 8))
+	card.bar:SetWidth(CARD_WIDTH - (CARD_PAD - 4) * 2)
+	local height = CARD_PAD + textHeight + 8 + 10 + 8 + 28 + 12
+	card:SetHeight(height)
+	return height
+end
 
-	row:Show()
-	return rowHeight
+local function StepQuest(delta)
+	currentDisplayIndex = currentDisplayIndex + (delta < 0 and 1 or -1)
+	RefreshList()
+end
+
+-- Small dots under the card show which of the ready quests is on screen.
+local function UpdateDots(count, current)
+	local Brand = XQC.BrandStyle
+	local shown = (count > 1 and count <= MAX_DOTS) and count or 0
+	local x = -((shown - 1) * 13) / 2
+	for i = 1, MAX_DOTS do
+		local dot = QTT.dots[i]
+		if i <= shown then
+			local c = (i == current) and Brand.HEADER_COLOR or Brand.DESC_COLOR
+			dot:SetVertexColor(c[1], c[2], c[3], 1)
+			dot:SetAlpha(i == current and 1 or 0.45)
+			dot:ClearAllPoints()
+			dot:SetPoint("CENTER", QTT.card, "BOTTOM", x + (i - 1) * 13, -12)
+			dot:Show()
+		else
+			dot:Hide()
+		end
+	end
 end
 
 -------------------------------------------------
 -- Minimize
 -------------------------------------------------
--- Collapses the main window down to just a thin title bar, same pattern as
--- Xal's Compendium. Exists mainly so Auto-Show can pop up something
--- unobtrusive instead of the full window taking over the screen at a bad
--- moment - Auto-Show always minimizes on its own (see RefreshList), a
--- manual open (minimap button, slash command) respects whatever state was
--- last left.
-function XQC.ApplyMinimizedState()
-	if not QTT then return end
-	local minimized = XalsQuestCompassDB.minimized
-
-	-- No separate minimize button anymore - clicking the title itself
-	-- toggles minimized/expanded (same pattern as Xpedited Routes' Gather
-	-- Tally, confirmed 2026-09-02: "make the quest compass header be the
-	-- minimize button"). Same as Gather Tally's own minimized state: the
-	-- title/count/Close header stays exactly where it is - only the quest
-	-- row area collapses away. titleClick stays live in both states so the
-	-- title can always be clicked to toggle back.
-	if QTT.questArea then QTT.questArea:SetShown(not minimized) end
-	if QTT.minimizedBg then QTT.minimizedBg:SetShown(minimized) end
-
-	local SAFE_MARGIN = XQC.BrandStyle.SAFE_MARGIN
-	if minimized then
-		QTT:SetHeight(SAFE_MARGIN * 2 + 16)
-	end
-end
-
+-- Minimizing puts the window away and leaves the floating icon in its place.
+-- Clicking the window's title does it; clicking the icon brings the window back.
 function XQC.ToggleMinimized()
-	XalsQuestCompassDB.minimized = not XalsQuestCompassDB.minimized
-	if XalsQuestCompassDB.minimized and XalsQuestCompassDB.compactStyle == "icon" and XQC.compactIcon then
-		-- Icon mode: the window disappears entirely and the compact icon
-		-- takes over as the on-screen indicator, same as when Auto-Show
-		-- first pops it up - RefreshList populates the icon's glow/tooltip
-		-- immediately instead of waiting for the next natural event.
-		QTT:Hide()
-		RefreshList()
-		return
-	end
-	XQC.ApplyMinimizedState()
-	if not XalsQuestCompassDB.minimized then
-		if XQC.compactIcon then
-			XQC.compactIcon:Hide()
-			XQC.compactIcon.glow:Hide()
-			XQC.compactIcon.glowAnim:Stop()
-		end
-		RefreshList()
-	end
+	XalsQuestCompassDB.minimized = true
+	QTT:Hide()
+	RefreshList()
 end
 
--------------------------------------------------
--- Refresh
+--------------------------------------------------- Refresh
 -------------------------------------------------
 
 function RefreshList()
-	-- questArea is one of the last elements built in CreateMainFrame,
-	-- so checking for it confirms the window actually finished
-	-- constructing -- guards against any code path that fires this
-	-- mid-build (e.g. a size-recalculation triggered by SetBackdrop).
+	-- questArea is one of the last elements built in CreateMainFrame, so
+	-- checking for it confirms the window actually finished constructing.
 	if not QTT or not QTT.questArea then return end
 
 	if UpdateRouteFooter then UpdateRouteFooter() end
 
 	local quests = GetTurnInQuests()
 
-	-- Auto-show if a new quest became ready in the current zone (or
-	-- anywhere, if the "current zone only" filter is off) while the
-	-- window was closed. Uses the same zone-filtered list the window
-	-- itself displays, so the alert can never fire over a quest the
-	-- window wouldn't actually show.
-	-- Whether ANY compact display (the icon, or the minimized bar) is
-	-- currently on screen - used instead of a bare QTT:IsShown() check
-	-- below, since in icon mode QTT itself stays hidden the whole time and
-	-- the icon is what's actually showing.
+	-- Whether either the floating icon or the window is on screen - while
+	-- minimized, QTT stays hidden and the icon is what's showing.
 	local function IsCompactShown()
 		if XQC.compactIcon and XQC.compactIcon:IsShown() then return true end
 		return QTT:IsShown()
@@ -1004,131 +1019,65 @@ function RefreshList()
 		pcall(PlaySound, SOUNDKIT.READY_CHECK, "Master")
 	end
 	if XalsQuestCompassDB.autoShow and (#quests > lastReadyCount) and not IsCompactShown() then
-		-- Auto-Show always minimizes on its own, regardless of whatever
-		-- state was last left in - the whole point is popping up something
-		-- unobtrusive instead of the full window taking over at a random
-		-- moment. A manual open (minimap button, slash command) is
-		-- unaffected by this and just respects whatever's already set.
+		-- Auto-Show always minimizes on its own, so it never takes over the
+		-- screen at a random moment.
 		XalsQuestCompassDB.minimized = true
-		if XalsQuestCompassDB.compactStyle == "icon" and XQC.compactIcon then
-			QTT:Hide()
-		else
-			QTT:Show()
-			XQC.ApplyMinimizedState()
-		end
+		QTT:Hide()
 	end
 
-	-- Optionally auto-navigate to the nearest one when the set of ready
-	-- quests changes and nothing is currently being navigated to.
+	-- Optionally auto-navigate to the nearest one when the set of ready quests
+	-- changes and nothing is currently being navigated to.
 	if XalsQuestCompassDB.autoNavigateNearest and #quests > 0 and (#quests ~= lastReadyCount) then
 		if not currentNavQuestID then
 			NavigateToQuest(quests[1].questID, quests[1].title)
 		end
 	end
 
-	-- New quests re-sort by distance every refresh, so clamp the display
-	-- cursor back onto the list instead of carrying over a stale index.
+	-- New quests re-sort by distance every refresh, so reset the display cursor
+	-- when the count changes instead of carrying over a stale index.
 	if #quests ~= lastReadyCount then
 		currentDisplayIndex = 1
 	end
 	lastReadyCount = #quests
 
-	-- Minimized + icon mode: QTT itself is never shown here - only the
-	-- compact icon is - so this branches off before the QTT:IsShown() guard
-	-- below, which would otherwise always bail out in this mode.
-	if XalsQuestCompassDB.minimized and XalsQuestCompassDB.compactStyle == "icon" and XQC.compactIcon then
+	-- The floating icon is what sits on screen whenever the window is closed.
+	if not QTT:IsShown() then
 		XQC.UpdateCompactIcon(quests)
 		return
 	end
+	if XQC.compactIcon then XQC.compactIcon:Hide() end
 
-	if not QTT:IsShown() then return end
 
 	if #quests == 0 then
 		currentDisplayIndex = 0
 	else
-		if currentDisplayIndex > #quests then currentDisplayIndex = #quests end
-		if currentDisplayIndex < 1 then currentDisplayIndex = 1 end
+		if currentDisplayIndex > #quests then currentDisplayIndex = 1 end
+		if currentDisplayIndex < 1 then currentDisplayIndex = #quests end
 	end
 
-	-- Minimized (bar style): title/count/Close stay exactly where they are
-	-- (same bar as expanded, per the confirmed mockup) - only the quest row
-	-- itself is skipped, since questArea is hidden by ApplyMinimizedState.
-	-- If nothing's ready anymore (e.g. the zone filter dropped the last
-	-- quest), the bar has no reason to still be sitting on screen - hide it
-	-- outright (not just faded) so IsShown() correctly reports false and
-	-- the auto-show check further up can pop it back open the moment
-	-- something's ready again, the same way it did the first time.
-	if XalsQuestCompassDB.minimized then
-		if #quests == 0 then
-			QTT:Hide()
-			return
-		end
-		QTT.countText:SetText(string.format("%d/%d ready", currentDisplayIndex, #quests))
-		SyncWindowWidth()
-		return
-	end
-
-	-- Fade When Empty: window goes fully invisible and click-through when
-	-- there's nothing ready, snapping back the instant a quest becomes
-	-- ready - not just dimmed, genuinely gone, per explicit request.
-	-- EnableMouse(false) matters here too: SetAlpha(0) alone still leaves
-	-- an invisible clickable dead zone over that part of the screen.
+	-- Fade When Empty: fully invisible and click-through with nothing ready.
+	-- EnableMouse(false) matters too - SetAlpha(0) alone would leave an
+	-- invisible clickable dead zone.
 	if XalsQuestCompassDB.fadeWhenEmpty and #quests == 0 then
 		QTT:SetAlpha(0)
 		QTT:EnableMouse(false)
+		QTT.questArea:Hide()
 	else
 		QTT:SetAlpha(1)
 		QTT:EnableMouse(true)
+		QTT.questArea:Show()
 	end
 
-	QTT.noQuestsText:SetShown(#quests == 0)
-
-	if #quests == 0 then
-		QTT.countText:SetText("")
-		if rows[1] then rows[1]:Hide() end
-		QTT:SetHeight(QUEST_AREA_TOP + 70 + QUEST_AREA_BOTTOM)
-		return
+	QTT.countPill:SetShown(#quests > 0)
+	if #quests > 0 then
+		QTT.countPill.label:SetText(string.format("%d / %d", currentDisplayIndex, #quests))
 	end
 
-	-- Merged "1/5 ready" line, with a dimmer scroll hint tacked on only
-	-- when there's actually something else to scroll to.
-	local headerText = string.format("%d/%d ready", currentDisplayIndex, #quests)
-	if #quests > 1 then
-		headerText = headerText .. "  |cffaaaaaa(scroll to browse)|r"
-	end
-	QTT.countText:SetText(headerText)
-	SyncWindowWidth()
+	local cardHeight = UpdateCard(QTT.card, quests[currentDisplayIndex])
+	UpdateDots(#quests, currentDisplayIndex)
 
-	local rowWidth = GetRowWidth()
-	local row = rows[1]
-	if not row then
-		row = CreateRow(QTT.questArea, 1)
-		row:SetScript("OnMouseWheel", function(self, delta)
-			if delta < 0 then
-				currentDisplayIndex = currentDisplayIndex + 1
-			else
-				currentDisplayIndex = currentDisplayIndex - 1
-			end
-			RefreshList()
-		end)
-		rows[1] = row
-	end
-	row:SetWidth(rowWidth)
-	local rowHeight = UpdateRow(row, quests[currentDisplayIndex])
-	row:ClearAllPoints()
-	row:SetPoint("TOPLEFT", 0, 0)
-
-	-- Window hugs its content - one quest is a fixed, small shape, so there's
-	-- no reason to leave it sized for a scrolling list that no longer exists.
-	QTT:SetHeight(QUEST_AREA_TOP + rowHeight + QUEST_AREA_BOTTOM)
-end
-
--- Keeps existing rows and the scroll child in sync with the window's
--- current width while the user is actively dragging the resize handle
--- (word-wrapped titles need a full reflow when the width changes, not
--- just a width update, so this just re-runs the layout).
-local function OnWindowResized()
-	RefreshList()
+	-- Window hugs its content: header, card, dots, footer.
+	QTT:SetHeight(BODY_TOP + XQC.BrandStyle.StyleLayout().bodyDrop + cardHeight + 24 + 28 + 16)
 end
 
 -------------------------------------------------
@@ -1252,7 +1201,7 @@ local function BuildRouteStops()
 
 	for _, info in ipairs(GetTurnInQuests(true)) do
 		local uiMapID, x, y = GetQuestWaypointCoords(info.questID)
-		local continentID, wx, wy = uiMapID and GetWorldPoint(uiMapID, x, y)
+		local continentID, wx, wy = GetWorldPoint(uiMapID, x, y)
 		if continentID and wx and wy then
 			table.insert(located, { questID = info.questID, title = info.title, continentID = continentID, wx = wx, wy = wy })
 		else
@@ -1303,22 +1252,24 @@ end
 
 function UpdateRouteFooter()
 	if not QTT or not QTT.routeAllBtn then return end
-	if activeRoute then
+	local running = activeRoute ~= nil
+	if running then
 		local stop = CurrentStop()
 		local n = stop and #stop.quests or 0
 		QTT.routeStatusText:SetText(string.format("Stop %d/%d (%d quest%s)", activeRoute.cursor, #activeRoute.stops, n, n == 1 and "" or "s"))
-		QTT.routeStatusText:Show()
-		QTT.routeAllBtn:Hide()
-		QTT.routeSkipBtn:Show()
-		QTT.routeCancelBtn:Show()
-	else
-		QTT.routeStatusText:Hide()
-		QTT.routeSkipBtn:Hide()
-		QTT.routeCancelBtn:Hide()
-		QTT.routeAllBtn:Show()
-	end
-end
 
+	end
+	QTT.routeStatusText:SetShown(running)
+	QTT.routeSkipBtn:SetShown(running)
+	QTT.routeCancelBtn:SetShown(running)
+	QTT.routeAllBtn:SetShown(not running)
+
+	QTT.zoneSwitch:SetShown(not running)
+	QTT.zoneLabel:SetShown(not running)
+	-- Only when it differs: SetChecked jumps the knob, which would cut off the slide after a click.
+	local zoneOnly = XalsQuestCompassDB.currentZoneOnly and true or false
+	if QTT.zoneSwitch:GetChecked() ~= zoneOnly then QTT.zoneSwitch:SetChecked(zoneOnly) end
+end
 local function NavigateToCurrentStop()
 	local stop = CurrentStop()
 	if not stop then return end
@@ -1507,7 +1458,7 @@ end
 -- label text (slider labels, Low/High endpoints, checkbox labels) bumps to
 -- 14px. Read the current font via :GetFont() and re-apply at the new size
 -- rather than assuming a starting size.
-local PANEL_DESC_FONT_SIZE = 15 -- baseline bumped from 13 -> 15, matching the Home page body text
+local PANEL_DESC_FONT_SIZE = 13
 local PANEL_LABEL_FONT_SIZE = 14
 -- The left margin for the first element in any card chain (a header or a
 -- leading button like Behavior's "Open Window"). NEVER anchor a first
@@ -1518,7 +1469,7 @@ local PANEL_LABEL_FONT_SIZE = 14
 -- slider, then Behavior's entire card list, both from the same root cause
 -- - a shared named constant instead of a bare "8"/"0" typed by hand at
 -- each call site is what actually stops it from recurring a third time.
-local CARD_LEFT_MARGIN = 8
+local CARD_LEFT_MARGIN = 22
 local function BumpFont(fs, size)
 	local font, _, flags = fs:GetFont()
 	fs:SetFont(font, size, flags)
@@ -1618,22 +1569,32 @@ local function CreateOptionsPanel()
 	homeBody2:SetJustifyH("CENTER")
 	homeBody2:SetWordWrap(true)
 
-	local openSettingsBtn = Brand.MakeButton(scrollChild, "Open Settings", 150, 26, function()
-		if XQC.OpenOptions then XQC.OpenOptions() end
-	end)
-	openSettingsBtn:SetPoint("TOP", homeBody2, "BOTTOM", 0, -22)
+	-- The button sits in its own slot: this page is built once, so a style change
+	-- swaps in a freshly built button while the text under it stays anchored.
+	local buttonSlot = CreateFrame("Frame", nil, scrollChild)
+	buttonSlot:SetSize(150, 26)
+	buttonSlot:SetPoint("TOP", homeBody2, "BOTTOM", 0, -22)
+	local openSettingsBtn
+	local function BuildOpenButton()
+		if openSettingsBtn then openSettingsBtn:Hide() end
+		openSettingsBtn = Brand.MakeButton(buttonSlot, "Open Settings", 150, 26, function()
+			if XQC.OpenOptions then XQC.OpenOptions() end
+		end)
+		openSettingsBtn:SetPoint("CENTER", buttonSlot, "CENTER", 0, 0)
+	end
+	BuildOpenButton()
 
 	local homeDedication = Brand.FS(scrollChild,
 		"This one's for " .. PurpleHighlight('"Jo"')
 			.. " \194\183 my go-to traveling companion, dungeons and everything else. \"Oops, dang it, didn't turn that in\" one too many times, so I built this to help you out in-game the way you make my adventuring a whole lot more pleasant.\nHere you go, friend.",
 		"Fonts\\FRIZQT__.TTF", 12, "", Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
-	homeDedication:SetPoint("TOP", openSettingsBtn, "BOTTOM", 0, -22)
+	homeDedication:SetPoint("TOP", buttonSlot, "BOTTOM", 0, -22)
 	homeDedication:SetWidth(HOME_BODY_WIDTH)
 	homeDedication:SetJustifyH("CENTER")
 	homeDedication:SetWordWrap(true)
 
-	-- Re-colors this page after a live skin change (the page itself is built
-	-- once, so unlike the settings window it can't just be rebuilt).
+	-- Re-colors this page after a live skin or style change (the page itself is
+	-- built once, so unlike the settings window it can't just be rebuilt).
 	function panel.ApplySkin()
 		local H, B = Brand.HEADER_COLOR, Brand.BODY_COLOR
 		homeLead:SetTextColor(H[1], H[2], H[3], 1)
@@ -1643,7 +1604,7 @@ local function CreateOptionsPanel()
 		homeBody2:SetText(Body2Text())
 		homeBody2:SetTextColor(B[1], B[2], B[3], 1)
 		homeDedication:SetTextColor(H[1], H[2], H[3], 1)
-		openSettingsBtn:SetSelected(false)
+		BuildOpenButton()
 	end
 
 	panel:SetScript("OnShow", function()
@@ -1772,9 +1733,8 @@ local function BuildStandaloneOptionsWindow()
 	-- window exactly - no other controls up there. Plain text link, not a
 	-- bordered X - text-link buttons are the addon-wide default now (see
 	-- Xal's Reins), bordered stays only for the rare single prominent CTA.
-	local closeBtn = Brand.MakeCloseButton(f, function() f:Hide() end)
+	local closeBtn = Brand.MakeButton(f, "Close", 66, 24, function() f:Hide() end)
 	PixelUtil.SetPoint(closeBtn, "TOPRIGHT", f, "TOPRIGHT", -Brand.SAFE_MARGIN, -Brand.SAFE_MARGIN)
-
 	-- Pushed down from 66 to 80 - the bigger title + stronger shadow (32pt,
 	-- 4px offset) was reaching far enough down to visually cut into the
 	-- divider at the old position. This is THE one header divider directly
@@ -1797,31 +1757,26 @@ local function BuildStandaloneOptionsWindow()
 	sidebar:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", Brand.SAFE_MARGIN, Brand.SAFE_MARGIN)
 	sidebar:SetWidth(132)
 
-	local vDivider = f:CreateTexture(nil, "ARTWORK")
-	vDivider:SetWidth(Brand.LINE_THICKNESS)
-	vDivider:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
-	vDivider:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 10, 0)
-	vDivider:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMRIGHT", 10, 0)
+	local vDivider = Brand.VBar(f, 10)
+	vDivider:SetPoint("TOPLEFT", sidebar, "TOPRIGHT", 4, 0)
+	vDivider:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMRIGHT", 4, 0)
 
-	-- Bottom leaves extra clearance above SAFE_MARGIN so content never
-	-- collides with the footer version line anchored at the true bottom.
-	local contentArea = CreateFrame("Frame", nil, f)
-	contentArea:SetPoint("TOPLEFT", vDivider, "TOPRIGHT", 26, 0)
-	-- This is a stopgap, not a real fix - content that's taller than the
-	-- panel will still run into the footer regardless of this margin. The
-	-- real fix is the scroll frame noted as future work (task: draggable-
-	-- thumb scrollbar, not Blizzard's arrow-button style).
-	contentArea:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -Brand.SAFE_MARGIN, Brand.SAFE_MARGIN + 36)
-
-	-- The content area's own fill. A skin with a separate panel color shows it
-	-- here; on the original look it matches the window and doesn't show.
-	local panelFill = f:CreateTexture(nil, "BACKGROUND")
-	panelFill:SetPoint("TOPLEFT", vDivider, "TOPRIGHT", 0, 6)
-	panelFill:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -3, 3)
+	-- The raised content panel (its fill shows a skin's separate panel color),
+	-- with room under it for the footer line.
+	local contentBg = CreateFrame("Frame", nil, f)
+	-- Stone/scroll start the panel lower, so its glow clears the header divider.
+	contentBg:SetPoint("TOPLEFT", vDivider, "TOPRIGHT", 8, -Brand.StyleLayout().panelDrop)
+	contentBg:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -Brand.SAFE_MARGIN - 2, Brand.SAFE_MARGIN + 22)
+	local panelFill = f:CreateTexture(nil, "BACKGROUND", nil, 2)
+	panelFill:SetAllPoints(contentBg)
 	panelFill:SetColorTexture(Brand.PANEL_COLOR[1], Brand.PANEL_COLOR[2], Brand.PANEL_COLOR[3], 1)
+	Brand.Rim(f, "inner", contentBg, 6)
 
-	----------------------------------------------------------------
-	-- Home panel - icon-anchored hero moment into detail, not a flat
+	local contentArea = CreateFrame("Frame", nil, f)
+	contentArea:SetPoint("TOPLEFT", contentBg, "TOPLEFT", 8, -10)
+	contentArea:SetPoint("BOTTOMRIGHT", contentBg, "BOTTOMRIGHT", -6, 8)
+
+	----------------------------------------------------------------	-- Home panel - icon-anchored hero moment into detail, not a flat
 	-- stacked paragraph block. Icon centered at top, a bold pull-quote
 	-- lead line, a short decorative rule, then centered body copy with
 	-- key phrases highlighted in accent gold inline.
@@ -1839,27 +1794,25 @@ local function BuildStandaloneOptionsWindow()
 	local BODY_WIDTH = 360 -- narrower than the full content area, centered
 
 	local homeIcon = homePanel:CreateTexture(nil, "ARTWORK")
-	homeIcon:SetSize(144, 144)
-	homeIcon:SetPoint("TOP", homePanel, "TOP", 0, 0)
+	homeIcon:SetSize(140, 140)
+	homeIcon:SetPoint("TOP", homePanel, "TOP", 0, -6)
 	homeIcon:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Icon.png")
-	homeIcon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
-	local homeLead = Brand.FS(homePanel, "Thanks for using Xal's Quest Compass.", "Fonts\\FRIZQT__.TTF", 26, "",
+	local homeLead = Brand.FS(homePanel, "Thanks for using Xal's Quest Compass.", Brand.TITLE_FONT_PATH, 23, "",
 		Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
 	homeLead:SetPoint("TOP", homeIcon, "BOTTOM", 0, -14)
 	homeLead:SetWidth(BODY_WIDTH)
 	homeLead:SetJustifyH("CENTER")
 	homeLead:SetWordWrap(true)
 
-	local homeRule = Brand.T(homePanel, 0, 0, 60, Brand.LINE_THICKNESS,
-		Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3], 1)
+	local homeRule = Brand.DrawDivider(homePanel, 0, 0, 120)
 	homeRule:ClearAllPoints()
-	homeRule:SetPoint("TOP", homeLead, "BOTTOM", 0, -14)
+	homeRule:SetPoint("TOP", homeLead, "BOTTOM", 0, -12)
 
 	local homeBody1 = Brand.FS(homePanel,
 		"Quests pile up complete in your log and it's easy to lose track of which ones are actually ready to hand in. I built this addon to fix exactly that - a clean list of what's ready, sorted by distance, with one click to "
 			.. Highlight("navigate") .. " and one click to " .. Highlight("track") .. ".",
-		"Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", 15, "",
+		Brand.BODY_FONT_PATH, 15, "",
 		Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
 	homeBody1:SetPoint("TOP", homeRule, "BOTTOM", 0, -18)
 	homeBody1:SetWidth(BODY_WIDTH)
@@ -1868,7 +1821,7 @@ local function BuildStandaloneOptionsWindow()
 
 	local homeBody2 = Brand.FS(homePanel,
 		Highlight("Route All") .. " takes it further: one button plans a route through everything you're ready to turn in and walks you through it, stop by stop.",
-		"Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", 15, "",
+		Brand.BODY_FONT_PATH, 15, "",
 		Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
 	homeBody2:SetPoint("TOP", homeBody1, "BOTTOM", 0, -14)
 	homeBody2:SetWidth(BODY_WIDTH)
@@ -1877,7 +1830,7 @@ local function BuildStandaloneOptionsWindow()
 
 	local homeBody3 = Brand.FS(homePanel,
 		"Everything else in this window is where you make it yours.",
-		"Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", 15, "",
+		Brand.BODY_FONT_PATH, 15, "",
 		Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
 	homeBody3:SetPoint("TOP", homeBody2, "BOTTOM", 0, -14)
 	homeBody3:SetWidth(BODY_WIDTH)
@@ -1906,41 +1859,73 @@ local function BuildStandaloneOptionsWindow()
 	behaviorPanel:SetAllPoints(contentArea)
 	behaviorPanel:Hide()
 
-	-- Shared card head (header + shadow, divider, description) - the part
+	-- Every setting sits on its own raised card. The card is drawn behind the
+	-- setting's own pieces, and sized once the page has actually been laid out:
+	-- from just above its header to just above the next card's header.
+	local pageCards = {}
+	local function AddCard(parent, header)
+		local box = CreateFrame("Frame", nil, parent)
+		local fill = parent:CreateTexture(nil, "BACKGROUND")
+		fill:SetAllPoints(box)
+		fill:SetColorTexture(CardColor())
+		Brand.Rim(parent, "tile", box, 4, 16)
+		pageCards[parent] = pageCards[parent] or {}
+		table.insert(pageCards[parent], { box = box, header = header })
+	end
+
+	-- lastRegion is the lowest control on the page. Also sets the page height.
+	local function LayoutCards(parent, lastRegion)
+		local top, bottom = parent:GetTop(), lastRegion:GetBottom()
+		local list = pageCards[parent]
+		if not list or not top or not bottom then return end
+		for i, card in ipairs(list) do
+			local head = card.header:GetTop()
+			local nextCard = list[i + 1]
+			local nextHead = nextCard and nextCard.header:GetTop()
+			if head then
+				local y1 = top - head - 12
+				local y2 = nextHead and (top - nextHead - 22) or (top - bottom + 18)
+				card.box:ClearAllPoints()
+				card.box:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, -y1)
+				card.box:SetPoint("BOTTOMRIGHT", parent, "TOPRIGHT", -6, -y2)
+			end
+		end
+		parent:SetHeight(math.max(top - bottom + 30, 1))
+	end
+
+	-- Shared card head (header, divider, description) - the part
 	-- that's identical no matter what kind of control the card ends with.
 	-- Returns the description FontString so the caller anchors whatever
 	-- control fits (checkbox, dropdown, slider) below it.
-	local function AddCardHeader(parent, anchorTo, gap, name, description)
-		-- Shadow layer first (same duplicate-offset technique Brand.Title
-		-- uses), then the real header on top - left-justified, confirmed
-		-- 2026-08-11 after an A/B test against centered.
-		local headerShadow = Brand.FS(parent, name, "Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\CustomFont.ttf", 24, "OUTLINE", 0, 0, 0)
-		local header = Brand.FS(parent, name, "Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\CustomFont.ttf", 24, "OUTLINE",
+	local function AddCardHeader(parent, anchorTo, gap, name, description, xOffset)
+		local header = Brand.FS(parent, name, Brand.TITLE_FONT_PATH, 19, "",
 			Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
-		if anchorTo then
-			header:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, gap)
-		else
-			-- gap doubles as the top-of-panel buffer here (Behavior's first
-			-- card gets this for free via openWindowBtn sitting above it;
-			-- a panel with no leading button needs it passed explicitly).
-			header:SetPoint("TOPLEFT", parent, "TOPLEFT", CARD_LEFT_MARGIN, gap)
+		if not Brand.IS_LIGHT then
+			header:SetShadowOffset(2, -2)
+			header:SetShadowColor(0, 0, 0, 1)
 		end
-		headerShadow:SetPoint("TOPLEFT", header, "TOPLEFT", 4, -4)
+		if anchorTo then
+			header:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", xOffset or 0, gap)
+		else
+			-- gap doubles as the top-of-page buffer for a page's first card.
+			header:SetPoint("TOPLEFT", parent, "TOPLEFT", CARD_LEFT_MARGIN, gap - Brand.StyleLayout().topPad)
+		end
+		AddCard(parent, header)
 
+		local cardGap = Brand.StyleLayout().cardGap -- room for the taller stone/scroll dividers
 		local divider = CreateDivider(parent)
-		divider:SetPoint("TOPLEFT", header, "BOTTOMLEFT", 0, -6)
+		divider:SetPoint("TOPLEFT", header, "BOTTOMLEFT", -4, -4 - cardGap)
 		divider:SetPoint("RIGHT", parent, "RIGHT", -20, 0)
 
-		local desc = Brand.FS(parent, description, "Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", PANEL_DESC_FONT_SIZE, "",
+		local desc = Brand.FS(parent, description, Brand.BODY_FONT_PATH, PANEL_DESC_FONT_SIZE, "",
 			Brand.DESC_COLOR[1], Brand.DESC_COLOR[2], Brand.DESC_COLOR[3])
-		desc:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", 0, -16)
-		desc:SetPoint("RIGHT", parent, "RIGHT", -20, 0)
+		desc:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", 4, -8 - cardGap)
+		desc:SetPoint("RIGHT", parent, "RIGHT", -24, 0)
 		desc:SetJustifyH("LEFT")
 		desc:SetWordWrap(true)
 
 		return desc
 	end
-
 	-- Checkbox-ending card (Behavior/Automation) - built on AddCardHeader.
 	-- Returns {checkbox, bottomAnchor} so the caller can chain the next
 	-- card off bottomAnchor.
@@ -1950,7 +1935,7 @@ local function BuildStandaloneOptionsWindow()
 		local cb = Brand.MakeCheckbox(parent, 22)
 		cb:SetPoint("TOPLEFT", desc, "BOTTOMLEFT", 0, -12)
 		local label = parent:CreateFontString(nil, "OVERLAY")
-		label:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", PANEL_LABEL_FONT_SIZE, "")
+		label:SetFont(Brand.BODY_FONT_PATH, PANEL_LABEL_FONT_SIZE, "")
 		label:SetTextColor(Brand.TEXT_COLOR[1], Brand.TEXT_COLOR[2], Brand.TEXT_COLOR[3])
 		label:SetPoint("LEFT", cb, "RIGHT", 6, 0)
 		label:SetText("Enabled")
@@ -2009,6 +1994,8 @@ local function BuildStandaloneOptionsWindow()
 		local thumbTex = thumbSlider:GetThumbTexture()
 		thumbTex:SetVertexColor(Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3], 1)
 		thumbTex:SetWidth(8)
+		Brand.StyleScrollbar(track, thumbSlider) -- stone/scroll: a thin glowing line instead
+		local minThumb = Brand.IsStyled() and 40 or 20
 
 		local suppressCallback = false
 		thumbSlider:SetScript("OnValueChanged", function(self, value)
@@ -2033,7 +2020,7 @@ local function BuildStandaloneOptionsWindow()
 			if maxScroll > 0 then
 				track:Show()
 				local ratio = math.min(1, visibleHeight / contentHeight)
-				thumbTex:SetHeight(math.max(20, visibleHeight * ratio))
+				thumbTex:SetHeight(math.max(minThumb, visibleHeight * ratio))
 			else
 				track:Hide()
 			end
@@ -2060,9 +2047,9 @@ local function BuildStandaloneOptionsWindow()
 	-- x=0 cut the left edge off every single card's text underneath it
 	-- (caught 2026-08-11 via screenshot: "pens the window..." missing its
 	-- leading "O", etc.).
-	openWindowBtn:SetPoint("TOPLEFT", behaviorScrollChild, "TOPLEFT", CARD_LEFT_MARGIN, -32)
+	openWindowBtn:SetPoint("TOPLEFT", behaviorScrollChild, "TOPLEFT", CARD_LEFT_MARGIN, -4)
 
-	local CARD_GAP = -28
+	local CARD_GAP = -42
 
 	local autoShowCB, anchor1 = AddSettingCard(behaviorScrollChild, openWindowBtn, CARD_GAP,
 		"Auto-Show", "Opens the window automatically the moment a quest becomes ready.",
@@ -2074,12 +2061,60 @@ local function BuildStandaloneOptionsWindow()
 		XalsQuestCompassDB.autoNavigateNearest,
 		function(self) XalsQuestCompassDB.autoNavigateNearest = self:GetChecked() and true or false end)
 
-	local zoneOnlyCB, anchor3 = AddSettingCard(behaviorScrollChild, anchor2, CARD_GAP,
+	local arrowCB, arrowAnchor = AddSettingCard(behaviorScrollChild, anchor2, CARD_GAP,
+		"Compass Arrow", "Navigate shows the Quest Compass arrow: it circles the owl to point the way, with the yards and the quest underneath, and your walk is drawn on the world map and minimap. Drag the arrow to move it. Needs the Shortest Path Forever addon to plan the walk.",
+		XalsQuestCompassDB.compassArrow,
+		function(self)
+			XalsQuestCompassDB.compassArrow = self:GetChecked() and true or false
+			if not XalsQuestCompassDB.compassArrow and XQC.Arrow.IsActive() then
+				StopNavigating()
+				RefreshList()
+			end
+		end)
+
+	-- Path Style: each choice shows what it looks like; clicking the picture or
+	-- its button picks it.
+	local pathDesc = AddCardHeader(behaviorScrollChild, arrowAnchor, CARD_GAP,
+		"Path Style", "How the compass arrow's walk is drawn on the world map and minimap.")
+	local pathButtons = {}
+	local function ShowPathStyle()
+		for style, button in pairs(pathButtons) do
+			button:SetSelected(XalsQuestCompassDB.pathStyle == style)
+		end
+	end
+	local function AddPathChoice(style, label, point, relativeTo, relativePoint, x, y)
+		local function Pick()
+			XalsQuestCompassDB.pathStyle = style
+			ShowPathStyle()
+		end
+		local picture = CreateFrame("Button", nil, behaviorScrollChild)
+		picture:SetSize(150, 56)
+		picture:SetPoint(point, relativeTo, relativePoint, x, y)
+		picture:SetScript("OnClick", Pick)
+		local ground = picture:CreateTexture(nil, "BACKGROUND")
+		ground:SetAllPoints()
+		ground:SetColorTexture(0.20, 0.25, 0.19, 1) -- map-like ground, so the colors read as they will
+		XQC.Arrow.PreviewPath(picture, style)
+		local button = Brand.MakeButton(behaviorScrollChild, label, 150, 24, Pick)
+		button:SetPoint("TOPLEFT", picture, "BOTTOMLEFT", 0, -6)
+		pathButtons[style] = button
+		return picture, button
+	end
+	local linePicture, lineButton = AddPathChoice("line", "Line", "TOPLEFT", pathDesc, "BOTTOMLEFT", 0, -12)
+	AddPathChoice("dots", "Dots", "TOPLEFT", linePicture, "TOPRIGHT", 14, 0)
+	ShowPathStyle()
+
+	local tomtomCB, tomtomAnchor = AddSettingCard(behaviorScrollChild, lineButton, CARD_GAP,
+		"TomTom", "Navigate sends the waypoint to TomTom whenever TomTom is installed. Turn this off to use the compass arrow instead.",
+		XalsQuestCompassDB.useTomTom,
+		function(self) XalsQuestCompassDB.useTomTom = self:GetChecked() and true or false end)
+
+	local zoneOnlyCB, anchor3 = AddSettingCard(behaviorScrollChild, tomtomAnchor, CARD_GAP,
 		"Zone Filter", "Only shows quests ready to turn in within your current zone.",
 		XalsQuestCompassDB.currentZoneOnly,
 		function(self)
 			XalsQuestCompassDB.currentZoneOnly = self:GetChecked() and true or false
-			if QTT and QTT.zoneToggleBtn then QTT.zoneToggleBtn:UpdateText() end
+			if QTT and QTT.zoneSwitch then QTT.zoneSwitch:SetChecked(XalsQuestCompassDB.currentZoneOnly) end
 			RefreshList()
 		end)
 
@@ -2103,15 +2138,14 @@ local function BuildStandaloneOptionsWindow()
 	behaviorPanel:SetScript("OnShow", function()
 		autoShowCB:SetChecked(XalsQuestCompassDB.autoShow)
 		autoNavCB:SetChecked(XalsQuestCompassDB.autoNavigateNearest)
+		arrowCB:SetChecked(XalsQuestCompassDB.compassArrow)
+		ShowPathStyle()
+		tomtomCB:SetChecked(XalsQuestCompassDB.useTomTom)
 		zoneOnlyCB:SetChecked(XalsQuestCompassDB.currentZoneOnly)
 		minimapCB:SetChecked(not (XalsQuestCompassDB.minimap and XalsQuestCompassDB.minimap.hide))
 		fadeCB:SetChecked(XalsQuestCompassDB.fadeWhenEmpty)
 		C_Timer.After(0, function()
-			local top = behaviorScrollChild:GetTop()
-			local bottom = fadeCB:GetBottom()
-			if top and bottom then
-				behaviorScrollChild:SetHeight(math.max(top - bottom + 24, 1))
-			end
+			LayoutCards(behaviorScrollChild, fadeCB)
 			UpdateBehaviorScroll()
 		end)
 	end)
@@ -2127,19 +2161,21 @@ local function BuildStandaloneOptionsWindow()
 	automationPanel:SetAllPoints(contentArea)
 	automationPanel:Hide()
 
-	local autoTurnInCB, autoTurnInAnchor = AddSettingCard(automationPanel, nil, -32,
+	local autoScrollChild, UpdateAutoScroll = CreateScrollableSection(automationPanel)
+
+	local autoTurnInCB, autoTurnInAnchor = AddSettingCard(autoScrollChild, nil, -16,
 		"Auto Turn-In",
 		"Completes quests automatically, but only when there's nothing to choose - any quest with more than one reward option, or one that costs you money, is always left for you to finish yourself. Hold Shift at any time to pause it instantly.",
 		XalsQuestCompassDB.autoTurnIn,
 		function(self) XalsQuestCompassDB.autoTurnIn = self:GetChecked() and true or false end)
 
-	local autoAcceptCB, autoAcceptAnchor = AddSettingCard(automationPanel, autoTurnInAnchor, CARD_GAP,
+	local autoAcceptCB, autoAcceptAnchor = AddSettingCard(autoScrollChild, autoTurnInAnchor, CARD_GAP,
 		"Auto Accept",
 		"Accepts new quests from NPCs automatically. Escort, item-start, and PvP-flagged quests are always skipped and left for you, since they need special handling. Hold Shift at any time to pause it instantly.",
 		XalsQuestCompassDB.autoAccept,
 		function(self) XalsQuestCompassDB.autoAccept = self:GetChecked() and true or false end)
 
-	local readySoundCB, readySoundAnchor = AddSettingCard(automationPanel, autoAcceptAnchor, CARD_GAP,
+	local readySoundCB = AddSettingCard(autoScrollChild, autoAcceptAnchor, CARD_GAP,
 		"Ready Sound",
 		"Plays a short chime the moment a quest becomes ready to turn in.",
 		XalsQuestCompassDB.readySound,
@@ -2149,6 +2185,10 @@ local function BuildStandaloneOptionsWindow()
 		autoTurnInCB:SetChecked(XalsQuestCompassDB.autoTurnIn)
 		autoAcceptCB:SetChecked(XalsQuestCompassDB.autoAccept)
 		readySoundCB:SetChecked(XalsQuestCompassDB.readySound)
+		C_Timer.After(0, function()
+			LayoutCards(autoScrollChild, readySoundCB)
+			UpdateAutoScroll()
+		end)
 	end)
 
 	-- Opens Blizzard's color picker with a live-preview callback. Modern
@@ -2189,50 +2229,59 @@ local function BuildStandaloneOptionsWindow()
 	-- picker. dbColorTable is the actual {r,g,b} table in XalsQuestCompassDB
 	-- - mutated in place so callers don't need to re-fetch it.
 	local function AddColorSwatch(parent, anchorTo, dbColorTable, onPicked)
-		local swatch = CreateFrame("Button", nil, parent)
-		PixelUtil.SetSize(swatch, 24, 24)
+		-- Stone/scroll: the color set in a square or diamond frame. Bubble: the
+		-- bordered square built below.
+		local swatch = Brand.MakeSwatch(parent)
+		local PaintSwatch
+		if swatch then
+			PaintSwatch = function(r, g, b) swatch:SetColor(r, g, b) end
+		else
+			swatch = CreateFrame("Button", nil, parent)
+			PixelUtil.SetSize(swatch, 24, 24)
+
+			local fill = swatch:CreateTexture(nil, "BACKGROUND")
+			fill:SetAllPoints()
+			PaintSwatch = function(r, g, b) fill:SetColorTexture(r, g, b, 1) end
+
+			-- Hand-drawn border, same technique as Brand.MakeButton/Brand.DrawBorder -
+			-- SetBackdrop's 1px edgeFile is the same "renders incomplete/asymmetric
+			-- at non-integer UI scale" bug already fixed for buttons; this swatch
+			-- never got that fix.
+			local thick = Brand.LINE_THICKNESS
+			local top = swatch:CreateTexture(nil, "ARTWORK")
+			PixelUtil.SetPoint(top, "TOPLEFT", swatch, "TOPLEFT", 0, 0)
+			PixelUtil.SetPoint(top, "TOPRIGHT", swatch, "TOPRIGHT", 0, 0)
+			PixelUtil.SetHeight(top, thick)
+			top:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
+
+			local bottom = swatch:CreateTexture(nil, "ARTWORK")
+			PixelUtil.SetPoint(bottom, "BOTTOMLEFT", swatch, "BOTTOMLEFT", 0, 0)
+			PixelUtil.SetPoint(bottom, "BOTTOMRIGHT", swatch, "BOTTOMRIGHT", 0, 0)
+			PixelUtil.SetHeight(bottom, thick)
+			bottom:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
+
+			local left = swatch:CreateTexture(nil, "ARTWORK")
+			PixelUtil.SetPoint(left, "TOPLEFT", swatch, "TOPLEFT", 0, 0)
+			PixelUtil.SetPoint(left, "BOTTOMLEFT", swatch, "BOTTOMLEFT", 0, 0)
+			PixelUtil.SetWidth(left, thick)
+			left:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
+
+			local right = swatch:CreateTexture(nil, "ARTWORK")
+			PixelUtil.SetPoint(right, "TOPRIGHT", swatch, "TOPRIGHT", 0, 0)
+			PixelUtil.SetPoint(right, "BOTTOMRIGHT", swatch, "BOTTOMRIGHT", 0, 0)
+			PixelUtil.SetWidth(right, thick)
+			right:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
+		end
 		-- Below the checkbox, not beside it - beside it collided with the
 		-- checkbox's own label text (labels run well past the checkbox's
 		-- narrow clickable box), which was breaking the swatch's border.
 		swatch:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 4, -10)
-
-		local fill = swatch:CreateTexture(nil, "BACKGROUND")
-		fill:SetAllPoints()
-		fill:SetColorTexture(dbColorTable[1], dbColorTable[2], dbColorTable[3], 1)
-
-		-- Hand-drawn border, same technique as Brand.MakeButton/Brand.DrawBorder -
-		-- SetBackdrop's 1px edgeFile is the same "renders incomplete/asymmetric
-		-- at non-integer UI scale" bug already fixed for buttons; this swatch
-		-- never got that fix.
-		local thick = Brand.LINE_THICKNESS
-		local top = swatch:CreateTexture(nil, "ARTWORK")
-		PixelUtil.SetPoint(top, "TOPLEFT", swatch, "TOPLEFT", 0, 0)
-		PixelUtil.SetPoint(top, "TOPRIGHT", swatch, "TOPRIGHT", 0, 0)
-		PixelUtil.SetHeight(top, thick)
-		top:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
-
-		local bottom = swatch:CreateTexture(nil, "ARTWORK")
-		PixelUtil.SetPoint(bottom, "BOTTOMLEFT", swatch, "BOTTOMLEFT", 0, 0)
-		PixelUtil.SetPoint(bottom, "BOTTOMRIGHT", swatch, "BOTTOMRIGHT", 0, 0)
-		PixelUtil.SetHeight(bottom, thick)
-		bottom:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
-
-		local left = swatch:CreateTexture(nil, "ARTWORK")
-		PixelUtil.SetPoint(left, "TOPLEFT", swatch, "TOPLEFT", 0, 0)
-		PixelUtil.SetPoint(left, "BOTTOMLEFT", swatch, "BOTTOMLEFT", 0, 0)
-		PixelUtil.SetWidth(left, thick)
-		left:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
-
-		local right = swatch:CreateTexture(nil, "ARTWORK")
-		PixelUtil.SetPoint(right, "TOPRIGHT", swatch, "TOPRIGHT", 0, 0)
-		PixelUtil.SetPoint(right, "BOTTOMRIGHT", swatch, "BOTTOMRIGHT", 0, 0)
-		PixelUtil.SetWidth(right, thick)
-		right:SetColorTexture(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
+		PaintSwatch(dbColorTable[1], dbColorTable[2], dbColorTable[3])
 
 		swatch:SetScript("OnClick", function()
 			OpenColorPicker(dbColorTable[1], dbColorTable[2], dbColorTable[3], function(r, g, b)
 				dbColorTable[1], dbColorTable[2], dbColorTable[3] = r, g, b
-				fill:SetColorTexture(r, g, b, 1)
+				PaintSwatch(r, g, b)
 				if onPicked then onPicked() end
 			end)
 		end)
@@ -2241,7 +2290,7 @@ local function BuildStandaloneOptionsWindow()
 		-- with no label reads as decoration, not a control (caught
 		-- 2026-08-13 via screenshot).
 		local swatchLabel = parent:CreateFontString(nil, "OVERLAY")
-		swatchLabel:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", PANEL_LABEL_FONT_SIZE, "")
+		swatchLabel:SetFont(Brand.BODY_FONT_PATH, PANEL_LABEL_FONT_SIZE, "")
 		swatchLabel:SetTextColor(Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
 		swatchLabel:SetPoint("LEFT", swatch, "RIGHT", 8, 0)
 		swatchLabel:SetText("Current color - click to change")
@@ -2266,7 +2315,7 @@ local function BuildStandaloneOptionsWindow()
 	local fontScrollChild, UpdateFontScroll = CreateScrollableSection(fontPanel)
 
 	-- Card 1: Font (dropdown)
-	local fontDesc = AddCardHeader(fontScrollChild, nil, -32, "Font", "Choose the typeface used throughout the quest window.")
+	local fontDesc = AddCardHeader(fontScrollChild, nil, -16, "Font", "Choose the typeface used throughout the quest window.")
 	local fontDropdown = Brand.MakeDropdown(fontScrollChild, 190)
 	fontDropdown:SetPoint("TOPLEFT", fontDesc, "BOTTOMLEFT", 0, -8)
 	fontDropdown:SetOptions(FONT_OPTIONS)
@@ -2297,29 +2346,17 @@ local function BuildStandaloneOptionsWindow()
 
 	-- Card 3: Font Size (slider)
 	local sizeDesc = AddCardHeader(fontScrollChild, outlineDropdown, CARD_GAP, "Font Size", "Adjust the size of the text used throughout the quest window.")
-	local sizeSlider = CreateFrame("Slider", "XalsQuestCompassFontSizeSlider", fontScrollChild, "OptionsSliderTemplate")
-	-- OptionsSliderTemplate's own title/value text renders ABOVE the slider's
-	-- top edge, not below - the old -16 gap left no room for it, so it sat
-	-- directly overlapping the description text above and never actually
-	-- appeared (caught 2026-08-11: it was invisible even before this text
-	-- became the live "Font Size: 13" readout, back when it was still the
-	-- static "Font Size" label).
-	sizeSlider:SetPoint("TOPLEFT", sizeDesc, "BOTTOMLEFT", 16, -32)
+	local sizeSlider = Brand.MakeSlider("XalsQuestCompassFontSizeSlider", fontScrollChild, 220)
+	sizeSlider:SetPoint("TOPLEFT", sizeDesc, "BOTTOMLEFT", 0, -14)
 	sizeSlider:SetMinMaxValues(10, 22)
 	sizeSlider:SetValueStep(1)
-	sizeSlider:SetObeyStepOnDrag(true)
-	sizeSlider:SetWidth(190)
-	BumpFont(_G[sizeSlider:GetName() .. "Low"], PANEL_LABEL_FONT_SIZE)
-	BumpFont(_G[sizeSlider:GetName() .. "High"], PANEL_LABEL_FONT_SIZE)
-	_G[sizeSlider:GetName() .. "Low"]:SetText("10")
-	_G[sizeSlider:GetName() .. "High"]:SetText("22")
-	-- Own FontString, not the template's built-in "Text" region - that region
+	sizeSlider:SetObeyStepOnDrag(true)	-- Own FontString, not the template's built-in "Text" region - that region
 	-- never actually rendered here across two attempts at repositioning it,
 	-- and OptionsSliderTemplate's internals have a documented history of
 	-- shifting/being altered across WoW versions. This one is guaranteed to
 	-- show regardless of what the template does internally.
 	local sizeValueText = fontScrollChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	sizeValueText:SetPoint("BOTTOM", sizeSlider, "TOP", 0, 4)
+	sizeValueText:SetPoint("LEFT", sizeSlider, "RIGHT", 14, 0)
 	BumpFont(sizeValueText, PANEL_LABEL_FONT_SIZE)
 	sizeValueText:SetTextColor(Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
 	local function UpdateSizeSliderText()
@@ -2335,7 +2372,7 @@ local function BuildStandaloneOptionsWindow()
 	end)
 
 	-- Card 4: Text Shadow (checkbox + color swatch)
-	local shadowCB, shadowAnchor = AddSettingCard(fontScrollChild, sizeSlider, -36,
+	local shadowCB, shadowAnchor = AddSettingCard(fontScrollChild, sizeSlider, CARD_GAP,
 		"Text Shadow", "Adds a subtle drop shadow behind the text for better contrast. Click the swatch to pick a custom shadow color.",
 		XalsQuestCompassDB.fontShadow,
 		function(self)
@@ -2349,12 +2386,12 @@ local function BuildStandaloneOptionsWindow()
 	-- (not the checkbox) since the swatch now sits below the checkbox and
 	-- is the true bottom of card 4.
 	local fontColorDesc = AddCardHeader(fontScrollChild, shadowSwatch, CARD_GAP, "Font Color",
-		"Pick a custom color for quest titles, or use your own class color instead.")
+		"Pick a custom color for quest titles, or use your own class color instead.", -4)
 
 	local classColorCB = Brand.MakeCheckbox(fontScrollChild, 22)
 	classColorCB:SetPoint("TOPLEFT", fontColorDesc, "BOTTOMLEFT", -2, -12)
 	local classColorLabel = fontScrollChild:CreateFontString(nil, "OVERLAY")
-	classColorLabel:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", PANEL_LABEL_FONT_SIZE, "")
+	classColorLabel:SetFont(Brand.BODY_FONT_PATH, PANEL_LABEL_FONT_SIZE, "")
 	classColorLabel:SetTextColor(Brand.TEXT_COLOR[1], Brand.TEXT_COLOR[2], Brand.TEXT_COLOR[3])
 	classColorLabel:SetPoint("LEFT", classColorCB, "RIGHT", 6, 0)
 	classColorLabel:SetText("Use my class color instead")
@@ -2376,11 +2413,7 @@ local function BuildStandaloneOptionsWindow()
 		RefreshFontDropdownText()
 		RefreshOutlineDropdownText()
 		C_Timer.After(0, function()
-			local top = fontScrollChild:GetTop()
-			local bottom = fontColorSwatch:GetBottom()
-			if top and bottom then
-				fontScrollChild:SetHeight(math.max(top - bottom + 24, 1))
-			end
+			LayoutCards(fontScrollChild, fontColorSwatch)
 			UpdateFontScroll()
 		end)
 	end)
@@ -2395,21 +2428,17 @@ local function BuildStandaloneOptionsWindow()
 	displayPanel:SetAllPoints(contentArea)
 	displayPanel:Hide()
 
-	local scaleDesc = AddCardHeader(displayPanel, nil, -32, "UI Scaling", "Adjust the size of the whole quest window.")
-	local scaleSlider = CreateFrame("Slider", "XalsQuestCompassDisplayScaleSlider", displayPanel, "OptionsSliderTemplate")
-	scaleSlider:SetPoint("TOPLEFT", scaleDesc, "BOTTOMLEFT", 16, -32)
+	local displayChild, UpdateDisplayScroll = CreateScrollableSection(displayPanel)
+
+	local scaleDesc = AddCardHeader(displayChild, nil, -16, "UI Scaling", "Adjust the size of the whole quest window.")
+	local scaleSlider = Brand.MakeSlider("XalsQuestCompassDisplayScaleSlider", displayChild, 220)
+	scaleSlider:SetPoint("TOPLEFT", scaleDesc, "BOTTOMLEFT", 0, -14)
 	scaleSlider:SetMinMaxValues(0.7, 1.5)
 	scaleSlider:SetValueStep(0.05)
-	scaleSlider:SetObeyStepOnDrag(true)
-	scaleSlider:SetWidth(190)
-	BumpFont(_G[scaleSlider:GetName() .. "Low"], PANEL_LABEL_FONT_SIZE)
-	BumpFont(_G[scaleSlider:GetName() .. "High"], PANEL_LABEL_FONT_SIZE)
-	_G[scaleSlider:GetName() .. "Low"]:SetText("0.7")
-	_G[scaleSlider:GetName() .. "High"]:SetText("1.5")
-	-- Own FontString, not the template's built-in "Text" region - see the
+	scaleSlider:SetObeyStepOnDrag(true)	-- Own FontString, not the template's built-in "Text" region - see the
 	-- matching comment on the Font Size slider for why.
-	local scaleValueText = displayPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	scaleValueText:SetPoint("BOTTOM", scaleSlider, "TOP", 0, 4)
+	local scaleValueText = displayChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	scaleValueText:SetPoint("LEFT", scaleSlider, "RIGHT", 14, 0)
 	BumpFont(scaleValueText, PANEL_LABEL_FONT_SIZE)
 	scaleValueText:SetTextColor(Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
 	local function UpdateDisplayScaleText()
@@ -2424,41 +2453,38 @@ local function BuildStandaloneOptionsWindow()
 		UpdateDisplayScaleText()
 	end)
 
-	local compactDesc = AddCardHeader(displayPanel, scaleSlider, CARD_GAP, "Compact Alert",
-		"Choose how the addon lets you know a quest is ready while the window is minimized.")
-	local compactCB = Brand.MakeCheckbox(displayPanel, 22)
-	compactCB:SetPoint("TOPLEFT", compactDesc, "BOTTOMLEFT", -2, -12)
-	local compactLabel = displayPanel:CreateFontString(nil, "OVERLAY")
-	compactLabel:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", PANEL_LABEL_FONT_SIZE, "")
-	compactLabel:SetTextColor(Brand.TEXT_COLOR[1], Brand.TEXT_COLOR[2], Brand.TEXT_COLOR[3])
-	compactLabel:SetPoint("LEFT", compactCB, "RIGHT", 6, 0)
-	compactLabel:SetText("Show as a floating icon (uncheck for the bar)")
-
-	-- X/Y position fields, only meaningful in icon mode - a small number
+	-- X/Y position fields for the floating icon - a small number
 	-- field with its own up/down nudge arrows, not a slider. A slider (or
 	-- plain dragging) can overshoot the exact spot wanted; a single arrow
 	-- click always moves by exactly one step, confirmed as the preferred
 	-- control for pixel-precise placement.
 	local ICON_NUDGE_STEP = 1
-	local posLabel = displayPanel:CreateFontString(nil, "OVERLAY")
-	posLabel:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", PANEL_LABEL_FONT_SIZE, "")
-	posLabel:SetTextColor(Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
-	posLabel:SetPoint("TOPLEFT", compactCB, "BOTTOMLEFT", 2, -26)
-	posLabel:SetText("Icon Position (drag the icon on screen, or nudge it here)")
+	local posDesc = AddCardHeader(displayChild, scaleSlider, CARD_GAP, "Icon Position and Size",
+		"Icon Position (drag the icon on screen, or nudge it here)")
 
-	local function MakeCoordField(anchorTo, axisLabel)
-		local box = CreateFrame("Frame", nil, displayPanel, "BackdropTemplate")
-		box:SetSize(70, 26)
+	local function LabelCoordField(box, anchorTo, axisLabel)
 		box:SetPoint("TOPLEFT", anchorTo, "BOTTOMLEFT", 0, -18)
-		box:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-		box:SetBackdropColor(Brand.INPUT_BG[1], Brand.INPUT_BG[2], Brand.INPUT_BG[3], Brand.INPUT_BG[4])
-		box:SetBackdropBorderColor(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
-
-		local axisText = displayPanel:CreateFontString(nil, "OVERLAY")
-		axisText:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", 11, "")
+		local axisText = displayChild:CreateFontString(nil, "OVERLAY")
+		axisText:SetFont(Brand.BODY_FONT_PATH, 11, "")
 		axisText:SetTextColor(Brand.DESC_COLOR[1], Brand.DESC_COLOR[2], Brand.DESC_COLOR[3], 1)
 		axisText:SetPoint("BOTTOMLEFT", box, "TOPLEFT", 2, 2)
 		axisText:SetText(axisLabel)
+	end
+
+	local function MakeCoordField(anchorTo, axisLabel)
+		-- Stone/scroll: the number with an arrow on each side (right is more).
+		local stepper = Brand.MakeStepper(displayChild)
+		if stepper then
+			LabelCoordField(stepper, anchorTo, axisLabel)
+			return stepper
+		end
+
+		local box = CreateFrame("Frame", nil, displayChild, "BackdropTemplate")
+		box:SetSize(70, 26)
+		box:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+		box:SetBackdropColor(Brand.INPUT_BG[1], Brand.INPUT_BG[2], Brand.INPUT_BG[3], Brand.INPUT_BG[4])
+		box:SetBackdropBorderColor(Brand.DIVIDER_COLOR[1], Brand.DIVIDER_COLOR[2], Brand.DIVIDER_COLOR[3], 1)
+		LabelCoordField(box, anchorTo, axisLabel)
 
 		local edit = CreateFrame("EditBox", nil, box)
 		edit:SetPoint("LEFT", 6, 0)
@@ -2495,8 +2521,8 @@ local function BuildStandaloneOptionsWindow()
 		return box
 	end
 
-	local xField = MakeCoordField(posLabel, "X")
-	local yField = MakeCoordField(posLabel, "Y")
+	local xField = MakeCoordField(posDesc, "X")
+	local yField = MakeCoordField(posDesc, "Y")
 	yField:ClearAllPoints()
 	yField:SetPoint("TOPLEFT", xField, "TOPRIGHT", 16, 0)
 
@@ -2541,18 +2567,13 @@ local function BuildStandaloneOptionsWindow()
 
 	-- Icon size - same slider template/pattern as the Window Scale and Font
 	-- Size sliders elsewhere in this panel, not a new control type.
-	local iconSizeSlider = CreateFrame("Slider", "XalsQuestCompassIconSizeSlider", displayPanel, "OptionsSliderTemplate")
-	iconSizeSlider:SetPoint("TOPLEFT", xField, "BOTTOMLEFT", 0, -40)
+	local iconSizeSlider = Brand.MakeSlider("XalsQuestCompassIconSizeSlider", displayChild, 220)
+	iconSizeSlider:SetPoint("TOPLEFT", xField, "BOTTOMLEFT", 0, -18)
 	iconSizeSlider:SetMinMaxValues(24, 96)
 	iconSizeSlider:SetValueStep(2)
 	iconSizeSlider:SetObeyStepOnDrag(true)
-	iconSizeSlider:SetWidth(190)
-	BumpFont(_G[iconSizeSlider:GetName() .. "Low"], PANEL_LABEL_FONT_SIZE)
-	BumpFont(_G[iconSizeSlider:GetName() .. "High"], PANEL_LABEL_FONT_SIZE)
-	_G[iconSizeSlider:GetName() .. "Low"]:SetText("24")
-	_G[iconSizeSlider:GetName() .. "High"]:SetText("96")
-	local iconSizeValueText = displayPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	iconSizeValueText:SetPoint("BOTTOM", iconSizeSlider, "TOP", 0, 4)
+	local iconSizeValueText = displayChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	iconSizeValueText:SetPoint("LEFT", iconSizeSlider, "RIGHT", 14, 0)
 	BumpFont(iconSizeValueText, PANEL_LABEL_FONT_SIZE)
 	iconSizeValueText:SetTextColor(Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
 	local function UpdateIconSizeText()
@@ -2566,45 +2587,14 @@ local function BuildStandaloneOptionsWindow()
 		UpdateIconSizeText()
 	end)
 
-	local function UpdateCompactControlsAvailability()
-		local isIcon = XalsQuestCompassDB.compactStyle == "icon"
-		posLabel:SetShown(isIcon)
-		xField:SetShown(isIcon)
-		yField:SetShown(isIcon)
-		iconSizeSlider:SetShown(isIcon)
-		iconSizeValueText:SetShown(isIcon)
-	end
-
-	compactCB:SetChecked(XalsQuestCompassDB.compactStyle == "icon")
-	compactCB.OnToggle = function(self)
-		XalsQuestCompassDB.compactStyle = self:GetChecked() and "icon" or "bar"
-		UpdateCompactControlsAvailability()
-		-- Switch whichever compact display is currently on screen over to
-		-- the newly chosen style immediately, instead of waiting for the
-		-- next natural refresh.
-		if XalsQuestCompassDB.minimized then
-			if XQC.compactIcon then
-				XQC.compactIcon:Hide()
-				XQC.compactIcon.glow:Hide()
-				XQC.compactIcon.glowAnim:Stop()
-			end
-			QTT:Hide()
-			if XalsQuestCompassDB.compactStyle == "bar" then
-				QTT:Show()
-				XQC.ApplyMinimizedState()
-			end
-			RefreshList()
-		end
-	end
-	UpdateCompactControlsAvailability()
 	XQC.SyncIconPositionFields()
 
-	local elvDesc = AddCardHeader(displayPanel, iconSizeSlider, CARD_GAP - 12, "ElvUI Skinning (Experimental)",
+	local elvDesc = AddCardHeader(displayChild, iconSizeSlider, CARD_GAP, "ElvUI Skinning (Experimental)",
 		"If you use ElvUI, the main quest window can defer to ElvUI's own look instead of Xal's default style. Requires ElvUI to be installed. Changes apply after /reload. This is new and not widely tested yet - if something looks off with it on, let Xal know.")
-	local elvCB = Brand.MakeCheckbox(displayPanel, 22)
+	local elvCB = Brand.MakeCheckbox(displayChild, 22)
 	elvCB:SetPoint("TOPLEFT", elvDesc, "BOTTOMLEFT", -2, -12)
-	local elvLabel = displayPanel:CreateFontString(nil, "OVERLAY")
-	elvLabel:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", PANEL_LABEL_FONT_SIZE, "")
+	local elvLabel = displayChild:CreateFontString(nil, "OVERLAY")
+	elvLabel:SetFont(Brand.BODY_FONT_PATH, PANEL_LABEL_FONT_SIZE, "")
 	elvLabel:SetTextColor(Brand.TEXT_COLOR[1], Brand.TEXT_COLOR[2], Brand.TEXT_COLOR[3])
 	elvLabel:SetPoint("LEFT", elvCB, "RIGHT", 6, 0)
 	elvLabel:SetText("Enable ElvUI Skinning (Experimental)")
@@ -2636,103 +2626,131 @@ local function BuildStandaloneOptionsWindow()
 	displayPanel:SetScript("OnShow", function()
 		scaleSlider:SetValue(XalsQuestCompassDB.windowScale or 1.0)
 		UpdateDisplayScaleText()
-		compactCB:SetChecked(XalsQuestCompassDB.compactStyle == "icon")
-		UpdateCompactControlsAvailability()
 		XQC.SyncIconPositionFields()
 		iconSizeSlider:SetValue(XalsQuestCompassDB.iconSize or defaults.iconSize)
 		UpdateIconSizeText()
 		elvCB:SetChecked(XalsQuestCompassDB.elvuiSkinning)
 		UpdateElvCBAvailability()
+		C_Timer.After(0, function()
+			LayoutCards(displayChild, elvCB)
+			UpdateDisplayScroll()
+		end)
 	end)
 
 	----------------------------------------------------------------
 	-- Sidebar tabs - every section has real content now.
 	----------------------------------------------------------------
 	----------------------------------------------------------------
-	-- Skin panel - just colors (XalsSkins.lua, shared by every Xal's addon);
-	-- the layout never changes. Picking one re-colors every window right away
-	-- (XQC.ApplySkinLive).
+	-- Skin panel - the style (shapes, XalsStyles.lua) and the skin (colors,
+	-- XalsSkins.lua), both shared by every Xal's addon. Picking either redraws
+	-- every window right away (XQC.ApplyStyleLive / XQC.ApplySkinLive).
 	----------------------------------------------------------------
 	local skinPanel = CreateFrame("Frame", nil, contentArea)
 	skinPanel:SetAllPoints(contentArea)
 	skinPanel:Hide()
 
-	local skinDesc = AddCardHeader(skinPanel, nil, -32, "Skin",
+	local skinChild, UpdateSkinScroll = CreateScrollableSection(skinPanel)
+	local styleDesc = AddCardHeader(skinChild, nil, -16, "Style", "The shape of every Quest Compass window.")
+	local stylePicker = Brand.MakeStylePicker(skinChild, function(key)
+		-- This window is about to be rebuilt, so wait until the click has finished.
+		C_Timer.After(0, function() XQC.ApplyStyleLive(key) end)
+	end)
+	stylePicker:SetPoint("TOPLEFT", styleDesc, "BOTTOMLEFT", 0, Brand.IsStyled() and -20 or -16)
+	local skinDesc = AddCardHeader(skinChild, stylePicker, CARD_GAP, "Skin",
 		"The colors every Quest Compass window uses. The layout never changes.")
+	local lastSkinTile = skinDesc
 	local Skins = Brand.GetSkins()
 	if Skins then
 		local function HexRgb(hex)
 			local h = hex:gsub("#", "")
 			return tonumber(h:sub(1, 2), 16) / 255, tonumber(h:sub(3, 4), 16) / 255, tonumber(h:sub(5, 6), 16) / 255
 		end
-		local CHOICE_W, CHOICE_H, CHOICE_GAP = 240, 36, 10
-		local firstChoice
+		local TILE_W, TILE_H, TILE_GAP = 144, 112, 10
+		local firstTile
+		-- Stone/scroll tiles are little framed windows and need a bit more room.
+		local rowStep = Brand.IsStyled() and 126 or TILE_H + TILE_GAP
 		for i, key in ipairs(Skins.ORDER) do
 			local p = Skins.Get(key)
-			local choice = CreateFrame("Button", nil, skinPanel)
-			choice:SetSize(CHOICE_W, CHOICE_H)
+			local picked = (key == Brand.skinKey)
+			local tile = Brand.MakeSkinTile(skinChild, p, Skins.LABELS[key], picked)
+			if not tile then
+				tile = CreateFrame("Button", nil, skinChild)
+				tile:SetSize(TILE_W, TILE_H)
+				local fill = tile:CreateTexture(nil, "BACKGROUND")
+				fill:SetAllPoints()
+				fill:SetColorTexture(CardColor())
+				local rim = Brand.Rim(tile, picked and "tileOn" or "tile", tile, 3, 14)
 
-			-- Little preview of the skin: its edge color, its panel, a header bar and a tab bar.
-			local swatch = CreateFrame("Frame", nil, choice)
-			swatch:SetSize(52, CHOICE_H - 8)
-			swatch:SetPoint("LEFT", choice, "LEFT", 0, 0)
-			local edge = swatch:CreateTexture(nil, "BACKGROUND")
-			edge:SetAllPoints()
-			edge:SetColorTexture(HexRgb(p.line))
-			local fill = swatch:CreateTexture(nil, "BORDER")
-			fill:SetPoint("TOPLEFT", 2, -2)
-			fill:SetPoint("BOTTOMRIGHT", -2, 2)
-			fill:SetColorTexture(HexRgb(p.window))
-			local panelPart = swatch:CreateTexture(nil, "ARTWORK")
-			panelPart:SetPoint("TOPLEFT", 18, -2)
-			panelPart:SetPoint("BOTTOMRIGHT", -2, 2)
-			panelPart:SetColorTexture(HexRgb(p.panel))
-			local headerBar = swatch:CreateTexture(nil, "OVERLAY")
-			headerBar:SetPoint("TOPLEFT", 22, -6)
-			headerBar:SetSize(22, 4)
-			headerBar:SetColorTexture(HexRgb(p.header))
-			local tabBar = swatch:CreateTexture(nil, "OVERLAY")
-			tabBar:SetPoint("TOPLEFT", 5, -8)
-			tabBar:SetSize(9, 3)
-			tabBar:SetColorTexture(HexRgb(p.tabSelected))
+				-- A little window in that skin's colors.
+				local edge = tile:CreateTexture(nil, "BORDER")
+				edge:SetPoint("TOPLEFT", 12, -12)
+				edge:SetPoint("BOTTOMRIGHT", -12, 32)
+				edge:SetColorTexture(HexRgb(p.line))
+				local window = tile:CreateTexture(nil, "ARTWORK", nil, 1)
+				window:SetPoint("TOPLEFT", edge, "TOPLEFT", 3, -3)
+				window:SetPoint("BOTTOMRIGHT", edge, "BOTTOMRIGHT", -3, 3)
+				window:SetColorTexture(HexRgb(p.window))
+				local function Line(y, width, hex)
+					local line = tile:CreateTexture(nil, "ARTWORK", nil, 2)
+					line:SetPoint("TOPLEFT", window, "TOPLEFT", 9, -y)
+					line:SetSize(width, 6)
+					line:SetColorTexture(HexRgb(hex))
+				end
+				Line(9, 62, p.header)
+				Line(23, 92, p.body)
+				Line(37, 76, p.desc)
 
-			local label = choice:CreateFontString(nil, "OVERLAY")
-			label:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, 15, "")
-			label:SetPoint("LEFT", swatch, "RIGHT", 12, 0)
-			label:SetText(Skins.LABELS[key])
-			local selected = (key == Brand.skinKey)
-			local c = selected and Brand.TAB_SELECTED_COLOR or Brand.BODY_COLOR
-			label:SetTextColor(c[1], c[2], c[3], 1)
-			choice:SetScript("OnEnter", function()
-				label:SetTextColor(Brand.HOVER_COLOR[1], Brand.HOVER_COLOR[2], Brand.HOVER_COLOR[3], 1)
-			end)
-			choice:SetScript("OnLeave", function()
-				local lc = selected and Brand.TAB_SELECTED_COLOR or Brand.BODY_COLOR
-				label:SetTextColor(lc[1], lc[2], lc[3], 1)
-			end)
-			choice:SetScript("OnClick", function()
+				local label = tile:CreateFontString(nil, "OVERLAY")
+				label:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, 12, "")
+				label:SetPoint("BOTTOM", tile, "BOTTOM", 0, 11)
+				label:SetText(Skins.LABELS[key])
+				local function PaintLabel()
+					local c = picked and Brand.BODY_COLOR or Brand.DESC_COLOR
+					label:SetTextColor(c[1], c[2], c[3], 1)
+				end
+				PaintLabel()
+				tile:SetScript("OnEnter", function()
+					rim:SetKind("tileOn")
+					label:SetTextColor(Brand.HOVER_COLOR[1], Brand.HOVER_COLOR[2], Brand.HOVER_COLOR[3], 1)
+				end)
+				tile:SetScript("OnLeave", function()
+					rim:SetKind(picked and "tileOn" or "tile")
+					PaintLabel()
+				end)
+			end
+			tile:SetScript("OnClick", function()
 				if key == Brand.skinKey then return end
 				-- This window is about to be rebuilt, so wait until the click has finished.
 				C_Timer.After(0, function() XQC.ApplySkinLive(key) end)
 			end)
 
-			if not firstChoice then
-				choice:SetPoint("TOPLEFT", skinDesc, "BOTTOMLEFT", 0, -20)
-				firstChoice = choice
+			if not firstTile then
+				tile:SetPoint("TOPLEFT", skinDesc, "BOTTOMLEFT", 0, Brand.IsStyled() and -20 or -16)
+				firstTile = tile
 			else
-				local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
-				choice:SetPoint("TOPLEFT", firstChoice, "TOPLEFT", col * (CHOICE_W + CHOICE_GAP), -row * (CHOICE_H + CHOICE_GAP))
+				local col, row = (i - 1) % 3, math.floor((i - 1) / 3)
+				tile:SetPoint("TOPLEFT", firstTile, "TOPLEFT", col * (TILE_W + TILE_GAP), -row * rowStep)
 			end
+			lastSkinTile = tile
 		end
 	end
-
+	skinPanel:SetScript("OnShow", function()
+		C_Timer.After(0, function()
+			LayoutCards(skinChild, lastSkinTile)
+			UpdateSkinScroll()
+		end)
+	end)
 	local SECTION_NAMES = { "Home", "Behavior", "Automation", "Font", "Display", "Skin" }
 	local sectionPanels = { homePanel, behaviorPanel, automationPanel, fontPanel, displayPanel, skinPanel }
 	local tabs = {}
 
 	local function ShowSection(index)
 		for i, tab in ipairs(tabs) do
-			tab:SetSelected(i == index)
+			local picked = (i == index)
+			tab:SetSelected(picked)
+			-- Light text on the picked tab's pill, the skin's tab color otherwise.
+			local c = picked and Brand.BODY_COLOR or Brand.TAB_COLOR
+			tab:SetBorderColor(c[1], c[2], c[3])
 		end
 		for i, p in ipairs(sectionPanels) do
 			if p then
@@ -2741,31 +2759,22 @@ local function BuildStandaloneOptionsWindow()
 		end
 	end
 
-	local TAB_SIDE_PAD = 16
 	local anchorTab = nil
 	for i, name in ipairs(SECTION_NAMES) do
-		local tab = Brand.MakeLinkButton(sidebar)
-		-- Bumped from the default GameFontHighlightSmall (too small to read
-		-- comfortably in a real screenshot) to the brand's own body font at
-		-- a bigger explicit size.
-		tab.label:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, 16, "")
-		-- Unselected sidebar-link color, confirmed 2026-09-20 - was GOLD
-		-- (read as yellow next to the new dark-red/indigo scheme).
-		tab:SetLabel(name, Brand.SIDEBAR_UNSELECTED)
-		tab:SetScript("OnClick", function() ShowSection(i) end)
-		tab:ClearAllPoints()
+		local tab = Brand.MakeButton(sidebar, name, 124, 28, function() ShowSection(i) end)
+		tab.label:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, 15, "")
+		tab.label:ClearAllPoints()
+		tab.label:SetPoint("LEFT", tab, "LEFT", Brand.StyleLayout().tabInset, 0)
+		-- The pill shows only on the picked (or hovered) tab.
+		if tab.SetPlain then tab:SetPlain(true) end
 		if anchorTab then
-			PixelUtil.SetPoint(tab, "TOPLEFT", anchorTab, "BOTTOMLEFT", 0, -10)
+			PixelUtil.SetPoint(tab, "TOPLEFT", anchorTab, "BOTTOMLEFT", 0, -8)
 		else
-			-- Buffer below the sidebar frame's own top (which sits right at
-			-- the header divider) - only the button moves, not the divider
-			-- or the sidebar frame itself.
-			PixelUtil.SetPoint(tab, "TOPLEFT", sidebar, "TOPLEFT", TAB_SIDE_PAD, -32)
+			PixelUtil.SetPoint(tab, "TOPLEFT", sidebar, "TOPLEFT", 2, -14)
 		end
 		tabs[i] = tab
 		anchorTab = tab
-	end
-	ShowSection(pendingStartSection or 1)
+	end	ShowSection(pendingStartSection or 1)
 	pendingStartSection = nil
 
 	-- Standing Discord link - bottom of the sidebar (visible on every
@@ -2774,7 +2783,7 @@ local function BuildStandaloneOptionsWindow()
 	-- confirmed too small at its original size.
 	if Brand.MakeDiscordLink then
 		local discordLink = Brand.MakeDiscordLink(sidebar)
-		discordLink:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMLEFT", 0, 0)
+		discordLink:SetPoint("BOTTOMLEFT", sidebar, "BOTTOMLEFT", 8, 4)
 		discordLink:SetSize(116, 26)
 		discordLink.icon:SetSize(27, 21)
 		discordLink.label:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, 15, "")
@@ -2798,12 +2807,12 @@ local function BuildStandaloneOptionsWindow()
 	local installedVersion = GetInstalledVersion()
 	local versionLabel = (installedVersion == "dev") and "dev build" or ("v" .. installedVersion)
 	local footerText = Brand.FS(f, versionLabel .. "  \194\183  by Xal  \194\183  A Xal's Creation",
-		"Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\FiraSans-Medium.ttf", 11, "", Brand.DESC_COLOR[1], Brand.DESC_COLOR[2], Brand.DESC_COLOR[3])
+		Brand.BODY_FONT_PATH, 11, "", Brand.DESC_COLOR[1], Brand.DESC_COLOR[2], Brand.DESC_COLOR[3])
 	-- Centered within the CONTENT area's span (divider to right border), not
 	-- the whole window - centering across the full width read off-center
 	-- once the sidebar was added, since the sidebar isn't part of this span.
-	footerText:SetPoint("BOTTOMLEFT", vDivider, "BOTTOMRIGHT", 12, Brand.SAFE_MARGIN)
-	footerText:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -Brand.SAFE_MARGIN, Brand.SAFE_MARGIN)
+	footerText:SetPoint("TOPLEFT", contentBg, "BOTTOMLEFT", 0, -11)
+	footerText:SetPoint("TOPRIGHT", contentBg, "BOTTOMRIGHT", 0, -11)
 	footerText:SetJustifyH("CENTER")
 
 	f:Hide()
@@ -2811,15 +2820,10 @@ local function BuildStandaloneOptionsWindow()
 	return f
 end
 
--- Switches skin without a reload. A window keeps the colors it was built with,
--- so the settings window is dropped and rebuilt in the new colors (reopened on
--- the Skin page if it was open); the pieces that are built once - the Esc >
--- Options page, the quest window's title, the flyout's border and the floating
--- icon's glow - are re-colored in place.
-function XQC.ApplySkinLive(key)
-	local Brand = XQC.BrandStyle
-	XalsQuestCompassDB.skin = Brand.ApplySkin(key)
-
+-- A widget keeps the colors and style it was built with, so a change drops each
+-- window and rebuilds it (whichever were open open again, the settings window
+-- back on its Skin page); the Esc > Options page, built once, is updated in place.
+local function RebuildWindows()
 	local wasOpen = standaloneFrame and standaloneFrame:IsShown()
 	if standaloneFrame then
 		standaloneFrame:Hide()
@@ -2831,16 +2835,33 @@ function XQC.ApplySkinLive(key)
 
 	if optionsPanel and optionsPanel.ApplySkin then optionsPanel.ApplySkin() end
 
-	local H, L = Brand.HEADER_COLOR, Brand.DIVIDER_COLOR
+	local windowWasOpen = QTT and QTT:IsShown()
 	if QTT then
-		QTT.title:SetTextColor(H[1], H[2], H[3])
-		if QTT.flyoutBorder then
-			for _, edge in ipairs(QTT.flyoutBorder) do edge:SetColorTexture(L[1], L[2], L[3], 1) end
-		end
+		QTT:Hide()
+		CreateMainFrame()
+		ApplyFontSettings()
 	end
-	if XQC.compactIcon and XQC.compactIcon.glow then
-		XQC.compactIcon.glow:SetVertexColor(H[1], H[2], H[3])
+	local iconWasOpen = XQC.compactIcon and XQC.compactIcon:IsShown()
+	if XQC.compactIcon then
+		XQC.compactIcon:Hide()
+		CreateCompactIcon()
 	end
+	if windowWasOpen then QTT:Show() end
+	if iconWasOpen then XQC.UpdateCompactIcon(XQC.GetReadyQuests()) end
+	XQC.Arrow.ApplySkin()
+	RefreshList()
+end
+
+-- Switches skin (colors) without a reload.
+function XQC.ApplySkinLive(key)
+	XalsQuestCompassDB.skin = XQC.BrandStyle.ApplySkin(key)
+	RebuildWindows()
+end
+
+-- Switches style (bubble, stone, scroll) without a reload.
+function XQC.ApplyStyleLive(key)
+	XalsQuestCompassDB.style = XQC.BrandStyle.ApplyStyle(key)
+	RebuildWindows()
 end
 
 local function OpenOptionsPanel()
@@ -2868,13 +2889,11 @@ end
 -- Main frame
 -------------------------------------------------
 
-local function CreateMainFrame()
-	-- Height is computed by RefreshList to fit content (one quest is a
-	-- fixed, small shape). No resize grip anymore (2026-09-02, not in the
-	-- confirmed mockup - removed, not just hidden), so width is fixed at
-	-- whatever's saved/default.
+function CreateMainFrame()
+	local Brand = XQC.BrandStyle
+	-- Width is fixed; RefreshList sets the height to fit what's showing.
 	QTT = CreateFrame("Frame", "XalsQuestCompassFrame", UIParent, "BackdropTemplate")
-	QTT:SetSize(XalsQuestCompassDB.width or defaults.width, defaults.height)
+	QTT:SetSize(WINDOW_WIDTH, 190)
 
 	local p = XalsQuestCompassDB.point
 	QTT:SetPoint(p[1], UIParent, p[2], p[3], p[4])
@@ -2883,22 +2902,15 @@ local function CreateMainFrame()
 	QTT:EnableMouse(true)
 	QTT:SetClampedToScreen(true)
 	QTT:RegisterForDrag("LeftButton")
-	-- Shift+drag to move, not a plain drag - a plain drag on the window body
-	-- would otherwise fight with scrolling the mouse wheel over the quest
-	-- area or clicking Track/Navigate/Close/the actions menu.
+	-- Shift+drag to move, not a plain drag, so clicks and the mouse wheel on
+	-- the card never fight with moving the window.
 	QTT:SetScript("OnDragStart", function(self)
-		if IsShiftKeyDown() then
-			self:StartMoving()
-		end
+		if IsShiftKeyDown() then self:StartMoving() end
 	end)
 	QTT:SetScript("OnDragStop", function(self)
 		self:StopMovingOrSizing()
-		local point, _, relPoint, x, y = self:GetPoint()
-		XalsQuestCompassDB.point = { point, relPoint, x, y }
+		SaveWindowPoint()
 	end)
-	-- Shift+drag isn't discoverable on its own - a hover hint on the window
-	-- itself, not just a changelog line, so a player actually has a way to
-	-- find out how to move it.
 	QTT:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_CURSOR")
 		GameTooltip:SetText("Hold Shift and drag to move this window", nil, nil, nil, nil, true)
@@ -2906,292 +2918,144 @@ local function CreateMainFrame()
 	end)
 	QTT:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-	-- No background/border chrome at all while expanded (2026-09-02 rebrand,
-	-- same treatment as Gather Tally: "the bordered green-swirl panel goes
-	-- away... just floating text over the game world"). If ElvUI Skinning is
-	-- on and ElvUI is installed, defer to ElvUI's own template instead -
-	-- unrelated to this change, still its own separate opt-in path.
-	local Brand = XQC.BrandStyle
-	local elvS = Brand.GetElvUISkins()
-	if elvS then
+	-- The window's own fill and raised rim. With ElvUI Skinning on (and ElvUI
+	-- installed), ElvUI's template is used instead.
+	if Brand.GetElvUISkins() and QTT.SetTemplate then
 		QTT:SetTemplate("Transparent")
+	else
+		Brand.ApplyBackground(QTT)
+		Brand.DrawBorder(QTT)
 	end
 
-	-- Minimized-bar background - a divider-like bleed, not a full-height
-	-- block: only spans the BOTTOM HALF of the bar (bottom edge to vertical
-	-- center), so the gradient (dark solid at the bottom, fully transparent
-	-- at the top of this half) finishes fading by the header's midpoint
-	-- instead of stretching all the way up past the text. Only shown while
-	-- minimized (ApplyMinimizedState); expanded state stays fully bare.
-	QTT.minimizedBg = QTT:CreateTexture(nil, "BACKGROUND")
-	QTT.minimizedBg:SetPoint("BOTTOMLEFT", QTT, "BOTTOMLEFT")
-	QTT.minimizedBg:SetPoint("BOTTOMRIGHT", QTT, "BOTTOMRIGHT")
-	QTT.minimizedBg:SetPoint("TOP", QTT, "CENTER")
-	QTT.minimizedBg:SetTexture("Interface/Buttons/WHITE8x8")
-	QTT.minimizedBg:SetGradient("VERTICAL", CreateColor(0.03, 0.028, 0.06, 0.95), CreateColor(0.03, 0.028, 0.06, 0))
-	QTT.minimizedBg:Hide()
-
 	QTT:SetFrameStrata("MEDIUM")
-	-- Raises itself above other frames sharing this strata the instant it's
-	-- shown/clicked - the real, standard Blizzard API every established
-	-- addon (confirmed against Zygor's own windows) uses so an overlapping
-	-- window never feels "stuck behind" another one.
 	QTT:SetToplevel(true)
 	QTT:Hide()
 
-	-- Title -- no icon, no gear button. Neither was in the confirmed mockup.
-	-- Fixed Cinzel (the mockup's actual title font - Cinzel Bold static TTF,
-	-- NDISCOVER/Cinzel), not tied to titleFontObj (the user's quest-title
-	-- Font picker) - this is chrome, not customizable quest content. Color
-	-- is Brand.HEADER_COLOR (dark brick red, family-wide as of 2026-09-20/25) instead of the addon's own local
-	-- GOLD constant. Drop shadow instead of OUTLINE, matching the mockup's
-	-- text-shadow rather than the old stock-game-font outline look.
+	-- The shadow under card titles reads as a smudge on a light skin.
+	rowNameFontObj:SetShadowColor(0, 0, 0, Brand.IS_LIGHT and 0 or 1)
+
 	QTT.title = QTT:CreateFontString(nil, "OVERLAY")
-	QTT.title:SetFont("Interface\\AddOns\\" .. ADDON_NAME .. "\\Fonts\\Cinzel-Bold.ttf", 20, "")
-	QTT.title:SetShadowOffset(1, -1)
-	QTT.title:SetShadowColor(0, 0, 0, 0.9)
-	QTT.title:SetPoint("TOPLEFT", Brand.SAFE_MARGIN, -Brand.SAFE_MARGIN)
+	QTT.title:SetFont(Brand.TITLE_FONT_PATH, 19, "")
+	if not Brand.IS_LIGHT then
+		QTT.title:SetShadowOffset(2, -2)
+		QTT.title:SetShadowColor(0, 0, 0, 1)
+	end
+	QTT.title:SetPoint("LEFT", QTT, "TOPLEFT", 18, -25)
 	QTT.title:SetText("Quest Compass")
 	QTT.title:SetTextColor(Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
 
-	-- Clicking the title toggles minimized/expanded - replaces the old
-	-- separate "-"/"+" minimize button entirely (confirmed 2026-09-02, same
-	-- pattern as Gather Tally's title). A FontString can't take clicks on
-	-- its own, so a transparent Button sits over it, sized to the actual
-	-- rendered text.
-	-- SetAllPoints tracks the title's actual rendered box live, instead of a
-	-- one-time GetStringWidth() snapshot - that snapshot broke minimizing
-	-- entirely once the title switched to a freshly-loaded custom font
-	-- (Cinzel), whose width wasn't measurable yet at the instant this ran.
+	-- Clicking the title toggles minimized/expanded. A FontString can't take
+	-- clicks, so a transparent button sits over it.
 	QTT.titleClick = CreateFrame("Button", nil, QTT)
 	QTT.titleClick:SetAllPoints(QTT.title)
 	QTT.titleClick:SetScript("OnClick", function() XQC.ToggleMinimized() end)
 
-	-- Close -- plain text link, not a bordered X. Fixed to the window's own
-	-- right margin (not chained off the count text) so it always lines up
-	-- directly above Track/Navigate, which are anchored to that same margin
-	-- on the row below - both sides track whichever content is wider via
-	-- the window-width calculation below, instead of drifting independently.
-	QTT.closeBtn = Brand.MakeLinkButton(QTT)
-	QTT.closeBtn:SetLabel("Close", GOLD)
-	QTT.closeBtn:SetScript("OnClick", function() QTT:Hide() end)
-	PixelUtil.SetPoint(QTT.closeBtn, "TOPRIGHT", QTT, "TOPRIGHT", -Brand.SAFE_MARGIN, -Brand.SAFE_MARGIN)
+	QTT.closeBtn = Brand.MakeButton(QTT, "Close", 58, 22, function() QTT:Hide() end)
+	QTT.closeBtn:SetPoint("TOPRIGHT", QTT, "TOPRIGHT", -14, -14)
 
-	-- While minimized, the title (and its click-region) are hidden - clicking
-	-- anywhere on the compact bar re-expands instead, since there's little
-	-- else interactive on it besides Close.
-	QTT:SetScript("OnMouseUp", function()
-		if XalsQuestCompassDB.minimized then
-			XQC.ToggleMinimized()
-		end
-	end)
+	QTT.countPill = Brand.MakeButton(QTT, "", 64, 22)
+	QTT.countPill:SetPoint("RIGHT", QTT.closeBtn, "LEFT", -6, 0)
+	QTT.countPill:EnableMouse(false)
 
-	-- Count text -- sits beside the title on the same line, not stacked
-	-- underneath it (confirmed mockup: "Quest Compass  1/1 ready  Close" is
-	-- one row). Body text - the mockup's regular Inter, not tied to the
-	-- user's quest-title Font picker. No width constraint here - the window
-	-- itself widens to fit (see RefreshList), so this never needs to wrap
-	-- or clip.
-	QTT.countText = QTT:CreateFontString(nil, "OVERLAY")
-	QTT.countText:SetFontObject(headerCountFontObj)
-	QTT.countText:SetPoint("LEFT", QTT.title, "RIGHT", 10, -1)
-	QTT.countText:SetJustifyH("LEFT")
-	QTT.countText:SetWordWrap(false)
-	QTT.countText:SetTextColor(ZONE_BLUE[1], ZONE_BLUE[2], ZONE_BLUE[3])
+	Brand.DrawHeaderDivider(QTT, 10, 40, WINDOW_WIDTH - 20)
 
-	-- Empty-state text
-	QTT.noQuestsText = QTT:CreateFontString(nil, "OVERLAY", "GameFontDisableLarge")
-	QTT.noQuestsText:SetPoint("CENTER", 0, 20)
-	QTT.noQuestsText:SetText("No quests ready to turn in")
-	QTT.noQuestsText:Hide()
+	-- Everything below the header.
+	local body = CreateFrame("Frame", nil, QTT)
+	-- Stone/scroll move the card down, so its glow clears the header divider.
+	body:SetPoint("TOPLEFT", QTT, "TOPLEFT", 16, -(BODY_TOP + Brand.StyleLayout().bodyDrop))
+	body:SetPoint("BOTTOMRIGHT", QTT, "BOTTOMRIGHT", -16, 14)
 
-	-- Single-quest display area -- only the closest ready quest renders
-	-- here; hovering it and scrolling the mouse wheel cycles through the
-	-- others (see RefreshList/CreateRow's OnMouseWheel handler). No scroll
-	-- frame needed since only one quest is ever shown at a time.
-	local questArea = CreateFrame("Frame", nil, QTT)
-	questArea:SetPoint("TOPLEFT", Brand.SAFE_MARGIN, -QUEST_AREA_TOP)
-	questArea:SetPoint("BOTTOMRIGHT", -Brand.SAFE_MARGIN, QUEST_AREA_BOTTOM)
-	QTT.questArea = questArea
+	QTT.card = CreateCard(body)
+	QTT.card:SetScript("OnMouseWheel", function(_, delta) StepQuest(delta) end)
 
-	-- Active-route status (Stop X/Y + Skip/Cancel) -- live progress state,
-	-- so it stays on the window itself rather than living in the actions
-	-- menu below. Only shown while a route is in progress (UpdateRouteFooter).
-	local routeStatusText = QTT:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-	routeStatusText:SetPoint("BOTTOMLEFT", Brand.SAFE_MARGIN, Brand.SAFE_MARGIN + 5)
-	routeStatusText:SetTextColor(GREEN[1], GREEN[2], GREEN[3])
+	QTT.dots = {}
+	for i = 1, MAX_DOTS do
+		local dot = body:CreateTexture(nil, "OVERLAY")
+		dot:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Textures\\3D\\PillKnob")
+		dot:SetSize(10, 10)
+		dot:Hide()
+		QTT.dots[i] = dot
+	end
+
+	-- Footer: Route All and the zone filter switch.
+	local routeAllBtn = Brand.MakeButton(body, "Route All", 90, 28, function() StartRoute() end)
+	routeAllBtn:SetPoint("BOTTOMLEFT", body, "BOTTOMLEFT", 0, 0)
+	QTT.routeAllBtn = routeAllBtn
+
+	local zoneSwitch = Brand.MakeSwitch(body)
+	zoneSwitch:SetPoint("RIGHT", body, "BOTTOMRIGHT", 0, 14)
+	zoneSwitch:SetChecked(XalsQuestCompassDB.currentZoneOnly)
+	zoneSwitch.OnToggle = function(self)
+		XalsQuestCompassDB.currentZoneOnly = self:GetChecked() and true or false
+		RefreshList()
+	end
+	QTT.zoneSwitch = zoneSwitch
+
+	local zoneLabel = body:CreateFontString(nil, "OVERLAY")
+	zoneLabel:SetFont(Brand.BODY_FONT_PATH, 12, "")
+	zoneLabel:SetTextColor(Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
+	zoneLabel:SetPoint("RIGHT", zoneSwitch, "LEFT", -8, 0)
+	zoneLabel:SetText("This zone only")
+	QTT.zoneLabel = zoneLabel
+
+	-- Active-route status (Stop X/Y + Skip/Cancel) takes over the footer while
+	-- a route is running (UpdateRouteFooter).
+	local routeStatusText = body:CreateFontString(nil, "OVERLAY")
+	routeStatusText:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, 12, "")
+	routeStatusText:SetTextColor(Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
+	routeStatusText:SetPoint("LEFT", body, "BOTTOMLEFT", 4, 14)
 	routeStatusText:Hide()
 	QTT.routeStatusText = routeStatusText
 
-	local routeSkipBtn = Brand.MakeLinkButton(QTT)
-	routeSkipBtn:SetPoint("LEFT", routeStatusText, "RIGHT", 8, 0)
-	routeSkipBtn:SetLabel("Skip", GREY)
-	routeSkipBtn:SetScript("OnClick", function()
-		SkipStop()
-	end)
-	routeSkipBtn:Hide()
-	QTT.routeSkipBtn = routeSkipBtn
-
-	local routeCancelBtn = Brand.MakeLinkButton(QTT)
-	routeCancelBtn:SetPoint("LEFT", routeSkipBtn, "RIGHT", 6, 0)
-	routeCancelBtn:SetLabel("Cancel", GREY)
-	routeCancelBtn:SetScript("OnClick", function()
-		StopRoute()
-	end)
+	local routeCancelBtn = Brand.MakeButton(body, "Cancel", 68, 28, function() StopRoute() end)
+	routeCancelBtn:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0)
 	routeCancelBtn:Hide()
 	QTT.routeCancelBtn = routeCancelBtn
 
-	-------------------------------------------------
-	-- Actions menu -- everything that used to be a row of footer buttons
-	-- now lives in a flyout triggered by the chevron button in the bottom
-	-- right corner. It drops BELOW the window's own border, not inside it.
-	-------------------------------------------------
-	-- Height is computed, not guessed - FLYOUT_ITEM_COUNT items, each
-	-- FLYOUT_ITEM_HEIGHT tall (Brand.MakeLinkButton's fixed height) with
-	-- FLYOUT_ITEM_GAP between them and FLYOUT_PAD above/below. Adding or
-	-- removing an item below just means updating FLYOUT_ITEM_COUNT instead
-	-- of re-guessing a pixel total that silently clips the last item.
-	local FLYOUT_ITEM_HEIGHT = 20
-	local FLYOUT_ITEM_GAP = 14
-	local FLYOUT_PAD = 14
-	local FLYOUT_ITEM_COUNT = 5 -- zone toggle, Navigate to Nearest, Track All, Route All, Untrack All
-	local flyoutHeight = FLYOUT_PAD * 2 + FLYOUT_ITEM_COUNT * FLYOUT_ITEM_HEIGHT + (FLYOUT_ITEM_COUNT - 1) * FLYOUT_ITEM_GAP
+	local routeSkipBtn = Brand.MakeButton(body, "Skip", 56, 28, function() SkipStop() end)
+	routeSkipBtn:SetPoint("RIGHT", routeCancelBtn, "LEFT", -6, 0)
+	routeSkipBtn:Hide()
+	QTT.routeSkipBtn = routeSkipBtn
 
-	local flyoutMenu = CreateFrame("Frame", nil, QTT, "BackdropTemplate")
-	flyoutMenu:SetSize(200, flyoutHeight)
-	flyoutMenu:SetPoint("TOP", QTT, "BOTTOM", 0, -6)
-	-- Fixed dark, not the skin's window color: its links keep their own yellow/blue/grey so they read over the game world, and those would vanish on a light skin.
-	local flyoutBg = flyoutMenu:CreateTexture(nil, "BACKGROUND")
-	flyoutBg:SetAllPoints()
-	flyoutBg:SetColorTexture(0.03, 0.028, 0.06, 1)
-	QTT.flyoutBorder = { Brand.DrawBorder(flyoutMenu) }
-	flyoutMenu:SetFrameStrata("MEDIUM")
-	flyoutMenu:SetFrameLevel(QTT:GetFrameLevel() + 5)
-	flyoutMenu:Hide()
-	QTT.flyoutMenu = flyoutMenu
-
-	-- Zone filter toggle
-	local zoneToggleBtn = Brand.MakeLinkButton(flyoutMenu)
-	zoneToggleBtn:SetPoint("TOPLEFT", FLYOUT_PAD, -FLYOUT_PAD)
-	function zoneToggleBtn:UpdateText()
-		if XalsQuestCompassDB.currentZoneOnly then
-			self:SetLabel("[This Zone Only]", GOLD)
-		else
-			self:SetLabel("[All Zones]", GOLD)
-		end
-	end
-	zoneToggleBtn:SetScript("OnClick", function(self)
-		XalsQuestCompassDB.currentZoneOnly = not XalsQuestCompassDB.currentZoneOnly
-		self:UpdateText()
-		if optionsPanel and optionsPanel.zoneOnlyCB then
-			optionsPanel.zoneOnlyCB:SetChecked(XalsQuestCompassDB.currentZoneOnly)
-		end
-		RefreshList()
-		flyoutMenu:Hide()
-	end)
-	zoneToggleBtn:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Click to switch between showing only\nthis zone's turn-ins or all of them.", nil, nil, nil, nil, true)
-		GameTooltip:Show()
-	end)
-	zoneToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-	zoneToggleBtn:UpdateText()
-	QTT.zoneToggleBtn = zoneToggleBtn
-
-	local navNearestBtn = Brand.MakeLinkButton(flyoutMenu)
-	navNearestBtn:SetPoint("TOPLEFT", zoneToggleBtn, "BOTTOMLEFT", 0, -FLYOUT_ITEM_GAP)
-	navNearestBtn:SetLabel("Navigate to Nearest", GOLD)
-	navNearestBtn:SetScript("OnClick", function()
-		local quests = GetTurnInQuests()
-		if quests[1] then
-			NavigateToQuest(quests[1].questID, quests[1].title)
-			RefreshList()
-		else
-			print("|cff33ff99Xal's Quest Compass:|r No quests are ready to turn in.")
-		end
-		flyoutMenu:Hide()
-	end)
-
-	local trackAllBtn = Brand.MakeLinkButton(flyoutMenu)
-	trackAllBtn:SetPoint("TOPLEFT", navNearestBtn, "BOTTOMLEFT", 0, -FLYOUT_ITEM_GAP)
-	trackAllBtn:SetLabel("Track All", LIGHT_BLUE)
-	trackAllBtn:SetScript("OnClick", function()
-		for _, info in ipairs(GetTurnInQuests()) do
-			Compat_AddQuestWatch(info.questID)
-		end
-		RefreshList()
-		flyoutMenu:Hide()
-	end)
-	QTT.trackAllBtn = trackAllBtn
-
-	-- Route All -- computes a multi-stop route through every ready quest and
-	-- starts walking it. Hides while a route is already active (the status
-	-- readout + Skip/Cancel on the window itself takes over - see
-	-- UpdateRouteFooter).
-	local routeAllBtn = Brand.MakeLinkButton(flyoutMenu)
-	routeAllBtn:SetPoint("TOPLEFT", trackAllBtn, "BOTTOMLEFT", 0, -FLYOUT_ITEM_GAP)
-	routeAllBtn:SetLabel("Route All", GOLD)
-	routeAllBtn:SetScript("OnClick", function()
-		StartRoute()
-		flyoutMenu:Hide()
-	end)
-	QTT.routeAllBtn = routeAllBtn
-
-	local untrackAllBtn = Brand.MakeLinkButton(flyoutMenu)
-	untrackAllBtn:SetPoint("TOPLEFT", routeAllBtn, "BOTTOMLEFT", 0, -FLYOUT_ITEM_GAP)
-	untrackAllBtn:SetLabel("Untrack All", GREY)
-	untrackAllBtn:SetScript("OnClick", function()
-		for _, info in ipairs(GetTurnInQuests()) do
-			Compat_RemoveQuestWatch(info.questID)
-		end
-		RefreshList()
-		flyoutMenu:Hide()
-	end)
-	QTT.untrackAllBtn = untrackAllBtn
+	QTT.questArea = body
 
 	QTT:SetScript("OnShow", function()
-		XQC.ApplyMinimizedState()
+		-- An open window is never minimized, however it was opened.
+		XalsQuestCompassDB.minimized = false
+		if XQC.compactIcon then XQC.compactIcon:Hide() end
 		RefreshList()
 		if not QTT.ticker then
 			QTT.ticker = C_Timer.NewTicker(1, RefreshList)
 		end
 	end)
-	QTT:SetScript("OnHide", function()
-		if QTT.ticker then
-			QTT.ticker:Cancel()
-			QTT.ticker = nil
+	QTT:SetScript("OnHide", function(self)
+		if self.ticker then
+			self.ticker:Cancel()
+			self.ticker = nil
 		end
-		QTT.flyoutMenu:Hide()
+		RefreshList() -- puts the floating icon up in the window's place
 	end)
 
-	-- Deliberately NOT registered in UISpecialFrames -- Escape should
-	-- not close this window (e.g. while adjusting your camera or
-	-- backing out of a menu mid-navigation).
-
-	-- Safe to attach now -- everything RefreshList/OnWindowResized touches
-	-- (scrollChild, noQuestsText, countText, footer buttons) exists at this point.
-	QTT:SetScript("OnSizeChanged", OnWindowResized)
+	-- Deliberately NOT registered in UISpecialFrames -- Escape should not close
+	-- this window (e.g. while adjusting your camera mid-navigation).
 end
 
 -------------------------------------------------
 -- Compact icon (the default minimized-state display - see CompactStyle)
 -------------------------------------------------
 
--- The floating alert icon: dark and inert with nothing ready, a soft
--- pulsing glow the instant something is, tooltip shows exactly what's
--- ready without opening the window, click jumps straight into the full
--- panel. Deliberately separate from the minimap button (MinimapButton.lua) -
--- that one's fixed to the minimap and always visible; this one floats
--- anywhere on screen and only shows up when it actually has something to
--- say. Reuses the same art as the minimap button rather than shipping a
--- second icon asset.
-local function CreateCompactIcon()
+-- The floating alert: the owl in a raised ring. Dim and quiet with nothing
+-- ready; lit, pulsing, with a ready count the instant something is. Hovering
+-- lists what's ready, clicking opens the window. Separate from the minimap
+-- button (MinimapButton.lua), which stays fixed to the minimap.
+function CreateCompactIcon()
 	local Brand = XQC.BrandStyle
+	local textures = "Interface\\AddOns\\" .. ADDON_NAME .. "\\Textures\\"
 	local icon = CreateFrame("Button", "XalsQuestCompassCompactIcon", UIParent)
-	local iconSize = XalsQuestCompassDB.iconSize or defaults.iconSize
-	icon:SetSize(iconSize, iconSize)
 	icon:SetFrameStrata("MEDIUM")
 	icon:SetMovable(true)
+	-- A saved position past the screen edge would otherwise leave it invisible.
+	icon:SetClampedToScreen(true)
 	icon:EnableMouse(true)
 	icon:RegisterForDrag("LeftButton")
 	icon:Hide()
@@ -3200,33 +3064,72 @@ local function CreateCompactIcon()
 	local pos = XalsQuestCompassDB.iconPos or defaults.iconPos
 	icon:SetPoint("CENTER", UIParent, "CENTER", pos.x, pos.y)
 
-	-- Glow sits behind the icon texture, additive-blended so it reads as
-	-- light rather than a flat colored circle - same technique as the
-	-- game's own loot/quest-turn-in sparkle effects. Hidden entirely (not
-	-- just faded) when nothing's ready, since an idle glow would defeat
-	-- the point of a quiet, minimal alert.
+	-- Soft light behind the ring, in the skin's accent, pulsing while ready.
 	local glow = icon:CreateTexture(nil, "BACKGROUND")
-	glow:SetTexture("Interface\\Cooldown\\star4")
+	glow:SetTexture(textures .. "Glow")
 	glow:SetBlendMode("ADD")
-	glow:SetSize(iconSize * 1.875, iconSize * 1.875)
 	glow:SetPoint("CENTER")
-	glow:SetVertexColor(Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
+	local h = Brand.HEADER_COLOR
+	glow:SetVertexColor(h[1] + (1 - h[1]) * 0.25, h[2] + (1 - h[2]) * 0.25, h[3] + (1 - h[3]) * 0.25)
 	glow:Hide()
 	icon.glow = glow
 
 	local glowAnim = glow:CreateAnimationGroup()
 	glowAnim:SetLooping("BOUNCE")
 	local glowAlpha = glowAnim:CreateAnimation("Alpha")
-	glowAlpha:SetFromAlpha(0.35)
-	glowAlpha:SetToAlpha(0.85)
-	glowAlpha:SetDuration(1.1)
+	glowAlpha:SetFromAlpha(0.3)
+	glowAlpha:SetToAlpha(1)
+	glowAlpha:SetDuration(0.8)
 	glowAlpha:SetSmoothing("IN_OUT")
 	icon.glowAnim = glowAnim
 
-	local tex = icon:CreateTexture(nil, "ARTWORK")
-	tex:SetAllPoints()
-	tex:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Textures\\MinimapIcon_v3.png")
-	icon.texture = tex
+	local ring = icon:CreateTexture(nil, "BORDER")
+	ring:SetTexture(textures .. "3D\\PillKnob")
+	ring:SetAllPoints()
+	ring:SetVertexColor(RingColor())
+	icon.ring = ring
+
+	-- The owl and its compass, cut from the addon's icon (the lettering under
+	-- them is left out) and rounded to sit inside the ring.
+	local owl = icon:CreateTexture(nil, "ARTWORK")
+	owl:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Icon.png")
+	owl:SetTexCoord(0.219, 0.781, 0.053, 0.615)
+	owl:SetPoint("CENTER")
+	icon.owl = owl
+	pcall(function()
+		local mask = icon:CreateMaskTexture()
+		mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		mask:SetAllPoints(owl)
+		owl:AddMaskTexture(mask)
+	end)
+
+	local badge = CreateFrame("Frame", nil, icon)
+	badge:SetFrameLevel(icon:GetFrameLevel() + 2)
+	local badgeDisc = badge:CreateTexture(nil, "ARTWORK")
+	badgeDisc:SetTexture(textures .. "3D\\PillKnob")
+	badgeDisc:SetAllPoints()
+	badgeDisc:SetVertexColor(RingColor())
+	local count = badge:CreateFontString(nil, "OVERLAY")
+	count:SetPoint("CENTER")
+	count:SetTextColor(1, 1, 1)
+	count:SetShadowOffset(1, -1)
+	count:SetShadowColor(0, 0, 0, 1)
+	badge:Hide()
+	icon.badge = badge
+	icon.count = count
+
+	-- Everything scales off the chosen icon size.
+	function icon:Layout(size)
+		self:SetSize(size, size)
+		self.glow:SetSize(size * 1.75, size * 1.75)
+		self.owl:SetSize(size * 0.79, size * 0.79)
+		local badgeSize = math.max(14, size * 0.4)
+		self.badge:SetSize(badgeSize, badgeSize)
+		self.badge:ClearAllPoints()
+		self.badge:SetPoint("CENTER", self, "BOTTOMRIGHT", -badgeSize * 0.3, badgeSize * 0.35)
+		self.count:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, math.max(9, math.floor(badgeSize * 0.55)), "OUTLINE")
+	end
+	icon:Layout(XalsQuestCompassDB.iconSize or defaults.iconSize)
 
 	icon:SetScript("OnDragStart", function(self) self:StartMoving() end)
 	icon:SetScript("OnDragStop", function(self)
@@ -3241,16 +3144,14 @@ local function CreateCompactIcon()
 	icon:SetScript("OnClick", function()
 		XalsQuestCompassDB.minimized = false
 		icon:Hide()
-		glow:Hide()
-		glowAnim:Stop()
 		QTT:Show()
 		RefreshList()
 	end)
 
 	icon:SetScript("OnEnter", function(self)
 		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-		GameTooltip:SetText("Quest Compass", Brand.HEADER_COLOR[1], Brand.HEADER_COLOR[2], Brand.HEADER_COLOR[3])
-		local quests = icon.cachedQuests or {}
+		GameTooltip:SetText("Quest Compass", 1, 0.82, 0)
+		local quests = self.cachedQuests or {}
 		if #quests == 0 then
 			GameTooltip:AddLine("Nothing ready to turn in.", 0.6, 0.6, 0.6)
 		else
@@ -3263,28 +3164,22 @@ local function CreateCompactIcon()
 				GameTooltip:AddDoubleLine(q.title or "Quest", FormatDistance(q), 1, 1, 1, 0.6, 0.6, 0.6)
 			end
 			GameTooltip:AddLine(" ")
-			GameTooltip:AddLine("Click to open", 0.6, 0.6, 0.6)
 		end
+		GameTooltip:AddLine("Click to open", 0.6, 0.6, 0.6)
 		GameTooltip:Show()
 	end)
 	icon:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-	-- The expanded/bar window has its own 1-second ticker keeping it live
-	-- (QTT's own OnShow/OnHide, further down) - but that only runs while QTT
-	-- itself is shown, which it never is in icon mode. Without this, the icon
-	-- only updates when a quest-log or zone-change event happens to fire, and
-	-- some zone transitions (confirmed live: entering Housing) don't trigger
-	-- any of the events this addon listens for at all, leaving a stale icon
-	-- showing a quest from wherever it was last correct until something else
-	-- (opening and closing the window, a quest turning in elsewhere) forces
-	-- a refresh. Same pattern as QTT's own ticker, just tied to the icon's
-	-- own visibility instead.
+	-- The window has its own 1-second ticker, but it only runs while the window
+	-- is shown. Some zone changes (entering Housing, for one) fire none of the
+	-- events this addon listens for, so the icon keeps its own.
 	icon:SetScript("OnShow", function()
 		if not icon.ticker then
 			icon.ticker = C_Timer.NewTicker(1, RefreshList)
 		end
 	end)
 	icon:SetScript("OnHide", function()
+		icon.glowAnim:Stop()
 		if icon.ticker then
 			icon.ticker:Cancel()
 			icon.ticker = nil
@@ -3295,9 +3190,8 @@ local function CreateCompactIcon()
 end
 
 -- Applies the saved icon position to the icon frame and (if the settings
--- panel's X/Y fields are currently built and visible) syncs their displayed
--- values to match - shared by the drag handler above and the nudge-arrow
--- settings controls, so neither one can drift out of sync with the other.
+-- panel's X/Y fields are currently built) syncs their displayed values -
+-- shared by the drag handler and the nudge-arrow settings controls.
 function XQC.SetIconPosition(x, y)
 	XalsQuestCompassDB.iconPos = { x = x, y = y }
 	if XQC.compactIcon then
@@ -3307,35 +3201,30 @@ function XQC.SetIconPosition(x, y)
 	if XQC.SyncIconPositionFields then XQC.SyncIconPositionFields() end
 end
 
--- Resizes the icon and keeps the glow proportional to it (1.875x, the same
--- ratio the icon was built with - a fixed-size glow would look undersized
--- on a large icon and oversized on a small one).
 function XQC.SetIconSize(size)
 	XalsQuestCompassDB.iconSize = size
-	local icon = XQC.compactIcon
-	if not icon then return end
-	icon:SetSize(size, size)
-	icon.glow:SetSize(size * 1.875, size * 1.875)
+	if XQC.compactIcon then XQC.compactIcon:Layout(size) end
 end
 
--- Shows/hides the compact icon and its glow based on the current ready
--- count, and caches the quest list for the tooltip to read on hover
--- without recomputing it. Called from RefreshList, same as the minimized
--- bar's own update - see the fail-closed "hide when empty" comment there
--- for why this hides outright rather than just dimming.
+-- Lights or dims the icon for the current ready list, and keeps the list for
+-- the tooltip. Called from RefreshList.
 function XQC.UpdateCompactIcon(quests)
 	local icon = XQC.compactIcon
 	if not icon then return end
 	icon.cachedQuests = quests
-	if #quests == 0 then
-		icon:Hide()
-		icon.glow:Hide()
-		icon.glowAnim:Stop()
-		return
-	end
+	local ready = #quests > 0
 	icon:Show()
-	icon.glow:Show()
-	if not icon.glowAnim:IsPlaying() then icon.glowAnim:Play() end
+	icon:SetAlpha(ready and 1 or 0.7)
+	icon.owl:SetDesaturated(not ready)
+	icon.ring:SetDesaturated(not ready)
+	icon.badge:SetShown(ready)
+	icon.glow:SetShown(ready)
+	if ready then
+		icon.count:SetText(#quests)
+		if not icon.glowAnim:IsPlaying() then icon.glowAnim:Play() end
+	else
+		icon.glowAnim:Stop()
+	end
 end
 
 -- Minimap button now lives in MinimapButton.lua (LibDataBroker + LibDBIcon,
