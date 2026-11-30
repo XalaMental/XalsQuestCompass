@@ -14,6 +14,9 @@ libs\LibDBIcon\LibDBIcon-1.0.lua
 
 BrandStyle.lua
 XalsSkins.lua
+Xals3D.lua
+XalsStyles.lua
 XalsQuestCompass.lua
+Arrow.lua
 MinimapButton.lua
 WhatsNew.lua
