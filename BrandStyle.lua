@@ -18,6 +18,7 @@ XQC = XQC or {}
 XQC.BrandStyle = {}
 local Brand = XQC.BrandStyle
 local addonTable = select(2, ...) -- shared with XalsSkins.lua, which hangs the skin palettes off it
+addonTable.BrandStyle = Brand -- Xals3D.lua (the shared 3D look) finds this table here and swaps its widgets in
 
 -- ── Colours (r, g, b) ─────────────────────────────────────────
 Brand.ACCENT = { 0.72, 0.30, 0.0 }    -- deep, dark, burnt orange - superseded by Brand.HEADER_COLOR below as of 2026-09-25 ("everything the same dark red, no exceptions"); kept only for an explicit Classic-style option, which this addon doesn't have
@@ -631,7 +632,8 @@ function Brand.MakeDropdown(parent, width)
 	dd:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8" })
 	local I, IH = Brand.INPUT_BG, Brand.INPUT_BG_HOVER
 	dd:SetBackdropColor(I[1], I[2], I[3], I[4])
-	Brand.DrawBorder(dd, 0)
+	-- A small raised rim (Xals3D); the flat line border only if that file is missing.
+	if Brand.Rim then Brand.Rim(dd, "tile", dd, 3, 12) else Brand.DrawBorder(dd, 0) end
 
 	local label = dd:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	label:SetPoint("LEFT", 10, 0)
@@ -655,7 +657,7 @@ function Brand.MakeDropdown(parent, width)
 	local list = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
 	list:SetFrameStrata("FULLSCREEN_DIALOG")
 	Brand.ApplyBackground(list)
-	Brand.DrawBorder(list, 0)
+	if Brand.Rim then Brand.Rim(list, "tile", list, 5, 16) else Brand.DrawBorder(list, 0) end
 	list:Hide()
 
 	-- Invisible full-screen catcher so clicking anywhere outside the list
