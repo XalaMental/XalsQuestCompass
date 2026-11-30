@@ -1,40 +1,61 @@
 # Xal's Quest Compass
 
-A World of Warcraft addon that lists quests ready to turn in, sorted by
-distance, with one-click TomTom/SuperTrack navigation. Runs on Retail, MoP
-Classic, Classic Era, and WoW Forever.
+A World of Warcraft addon that keeps every quest you can hand in on one card,
+nearest first, and points you to where it goes. For Retail, MoP Classic,
+Classic Era and WoW Forever.
 
-## Features
+## The quest window
 
-- **Floating alert icon** — a small icon that stays dark until a quest is ready, then glows; hover it for the list, click it to open the full window (the minimized bar is still available as an option)
-- **Ready-to-turn-in list** — automatically detects every completed quest in your log, one at a time, nearest first
-- **Zone filter** — one-click toggle between This Zone Only and All Zones
-- **Live distances** — in yards on Retail; on WoW Forever the turn-in spot of each ready quest is remembered once you've been in its zone, so distance, sorting, Navigate and Route All keep working after you leave; on Classic Era and MoP Classic, quests in your current zone show as "nearby"
-- **One-click navigation** — uses TomTom's `/way` command if installed, falls back to WoW's native SuperTrack arrow otherwise
-- **Route All** — plans a multi-stop route through every ready quest and walks you through it stop by stop
-- **Quest tracking** — add/remove any turn-in from your objective tracker without leaving the window
-- **Reward preview** — hover a quest to see its money, XP, items, and reward choices
-- **Reset warning** — a ready daily or weekly quest warns you once it's under an hour from resetting
-- **Auto-show** — optionally pop the window open the moment a quest becomes ready
-- **Optional automation** — auto turn-in, auto accept, and a ready sound, all off by default; hold Shift to pause them
-- **Six skins** — Crimson, Ember, Bronze ledger, Midnight, Indigo slate and Parchment (light); pick one in settings and every window re-colors right away
-- **Full appearance customization** — font, size, outline, shadow, class-color text, window scale, optional ElvUI skinning
-- **Minimap button** — left-click for settings, right-click to toggle the quest list
+- One ready quest at a time, with a large distance readout. Roll the mouse wheel over the card to go through the others; dots underneath show where you are in the list.
+- **Navigate** points you to the turn-in. **Track** puts the quest on your objective tracker.
+- Hover the card to preview money, XP, items and reward choices.
+- **This zone only** switches between your current zone and everywhere.
+- **Route All** plans one trip through all your ready quests, moves on as you hand each one in, and lets you skip a stop or cancel.
+- A ready daily or weekly quest on Retail warns you when it has under an hour left.
+- Click the title to tuck the window away. Hold Shift and drag to move it.
+
+## The floating icon
+
+Whenever the window is closed, a small owl icon stays on screen. It is dim with
+nothing to hand in, and glows with a count when something is ready. Hover it for
+the list, click it to open the window, and drag it or set its position and size
+in settings.
+
+## Finding the turn-in
+
+- **TomTom**, if you have it installed and the TomTom setting is on.
+- Otherwise the **compass arrow**, if you have Shortest Path Forever: the owl in a ring with an arrow circling it, the yards and the quest name, and your walk drawn on the world map and minimap as a line or dots.
+- Otherwise the game's own quest tracking.
+
+Retail shows distances in yards. WoW Forever does too once you have been in a
+quest's turn-in zone, because the spot is remembered. On Classic Era and MoP
+Classic, quests in your zone show as "nearby".
+
+## Make it yours
+
+- Three styles: Bubble, Stone and Scroll.
+- Six skins: Crimson, Ember, Bronze ledger, Midnight, Indigo slate and Parchment (light).
+- Font, outline, size, shadow, text color or class color, window scale, and optional ElvUI skinning (experimental).
+- Optional auto turn-in, auto accept and a ready sound, all off to start. Hold Shift to pause the automation.
+- Fade the window out when nothing is ready.
+- Minimap button: left-click for settings, right-click for the quest window.
 
 ## Commands
 
 | Command | Effect |
 |---|---|
-| `/xqc` | Toggle the window |
-| `/xqc show` / `/xqc hide` | Show or hide explicitly |
+| `/xqc` | Show or hide the quest window |
+| `/xqc show` / `/xqc hide` | Show or hide it |
 | `/xqc nav` | Navigate to the nearest ready quest |
 | `/xqc options` | Open settings |
+
+`/questcompass`, `/qtt` and `/questturnin` work the same as `/xqc`.
 
 ## Installation
 
 1. Download the latest release.
 2. Extract the `XalsQuestCompass` folder into your game's `Interface/AddOns/` folder (for example `World of Warcraft/_retail_/Interface/AddOns/`).
-3. Restart WoW or `/reload`.
+3. Start the game.
 
 ## License
 
