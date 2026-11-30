@@ -81,8 +81,22 @@ read_globals = {
     "IsShiftKeyDown",
     "print",
     "GetRealZoneText",
+    "GetSubZoneText",
     "StaticPopup_Show",
     "GetCursorPosition",
+    "ShortestPathForever",
+    "UnitPosition",
+    "GetPlayerFacing",
+    "canaccessvalue",
+    "InCombatLockdown",
+    "GetQuestUiMapID",
+    "WorldMapFrame",
+    "GetTime",
+    "OpenMapAPI",
+    "Minimap",
+    "C_Minimap",
+    "GetCVar",
+    "GetMinimapShape",
 }
 
 -- Textures/backdrop tables and long chained SetPoint calls read as "unused
