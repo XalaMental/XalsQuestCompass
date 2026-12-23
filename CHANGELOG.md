@@ -1,5 +1,15 @@
 # Xal's Quest Compass - Changelog
 
+## 2.1.0 - December 23, 2026
+
+---
+
+I really liked how the paw turned out on my Beastmaster zone alert, and it made my Quest Compass one look a little plain next to it. So the owl broke out of its ring and it's all gold now. While I was in there, I added something I kept wondering about with a log full of finished quests: what is all of this actually worth? Now the quest window just tells you. Thanks for being a part of the Xal family.
+
+### 🆕 New
+- A new zone alert: a gold owl with a blue glow and a count of the quests you can turn in. It greys out when nothing is ready.
+- The quest window now adds up the XP and money waiting in your ready quests, and tells you when it's enough to level up.
+
 ## 2.0.0 - November 30, 2026
 
 ---
