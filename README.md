@@ -9,17 +9,18 @@ Classic Era and WoW Forever.
 - One ready quest at a time, with a large distance readout. Roll the mouse wheel over the card to go through the others; dots underneath show where you are in the list.
 - **Navigate** points you to the turn-in. **Track** puts the quest on your objective tracker.
 - Hover the card to preview money, XP, items and reward choices.
+- A line under the dots adds up the XP and money your ready quests will give you, and tells you when it is enough to level up.
 - **This zone only** switches between your current zone and everywhere.
 - **Route All** plans one trip through all your ready quests, moves on as you hand each one in, and lets you skip a stop or cancel.
 - A ready daily or weekly quest on Retail warns you when it has under an hour left.
 - Click the title to tuck the window away. Hold Shift and drag to move it.
 
-## The floating icon
+## The zone alert
 
-Whenever the window is closed, a small owl icon stays on screen. It is dim with
-nothing to hand in, and glows with a count when something is ready. Hover it for
-the list, click it to open the window, and drag it or set its position and size
-in settings.
+Whenever the window is closed, a gold owl stays on screen. It is grey with
+nothing to hand in, and glows blue with a count when something is ready. Hover it
+for the list, click it to open the window, and drag it or set its position and
+size in settings.
 
 ## Finding the turn-in
 
