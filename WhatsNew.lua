@@ -17,21 +17,12 @@ local Brand = XQC.BrandStyle
 
 -- ── Update this block every release to match CHANGELOG.md ──────
 W.WHATS_NEW = {
-	date = "November 30, 2026",
-	intro = "A rebuilt quest window, two new styles, and an owl that points you to your turn-in.",
+	date = "December 23, 2026",
+	intro = "The owl is gold now, and the quest window tells you what your turn-ins are worth.",
 	sections = {
 		{ heading = "New", items = {
-			"A rebuilt quest window: one ready quest per card. Scroll the mouse wheel to see the rest.",
-			"Stone and Scroll styles beside Bubble, picked on the Skin page in settings.",
-			"A compass arrow, with your walk drawn on the maps. Needs Shortest Path Forever.",
-			"A redrawn floating icon that glows with a count when quests are ready.",
-		} },
-		{ heading = "Changed", items = {
-			"The minimized bar and the actions menu (Navigate to Nearest, Track All, Untrack All) are gone.",
-		} },
-		{ heading = "Fixed", items = {
-			"Route All finds your ready quests again.",
-			"\"This zone only\" no longer hides ready quests, and Forever now remembers turn-in spots.",
+			"A new zone alert: a gold owl with a blue glow and a count of the quests you can turn in. It greys out when nothing is ready.",
+			"The quest window adds up the XP and money waiting in your ready quests, and tells you when it's enough to level up.",
 		} },
 	},
 }
