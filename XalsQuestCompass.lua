@@ -320,21 +320,8 @@ local function CreateDivider(parent)
 	return XQC.BrandStyle.DrawDivider(parent, 0, 0, 1)
 end
 
--- The two colors this file draws for itself, from the current skin by the same
--- rules Xals3D.lua uses, so every skin gets them.
-local function RingColor()
-	local Brand = XQC.BrandStyle
-	local h, l = Brand.HEADER_COLOR, Brand.DIVIDER_COLOR
-	local r, g, b = h[1] + (l[1] - h[1]) * 0.3, h[2] + (l[2] - h[2]) * 0.3, h[3] + (l[3] - h[3]) * 0.3
-	if not Brand.IS_LIGHT then
-		local light = 0.299 * r + 0.587 * g + 0.114 * b
-		if light < 0.30 then
-			local t = (0.30 - light) / (1 - light)
-			r, g, b = r + (1 - r) * t, g + (1 - g) * t, b + (1 - b) * t
-		end
-	end
-	return r, g, b
-end
+-- A color this file draws for itself, from the current skin by the same rules
+-- Xals3D.lua uses, so every skin gets it.
 
 -- A raised card's fill: a shade apart from the surface it sits on.
 local function CardColor()
@@ -435,6 +422,41 @@ local function AddRewardPreviewLines(tooltip, questID)
 	if addedAny then
 		tooltip:AddLine(" ")
 	end
+end
+
+-- What handing in every quest in the list is worth, for the line under the
+-- card: "5 ready: 12,400 XP, 1g 20s - enough to level up!". XP is left off at
+-- max level. nil when there is nothing to total.
+function XQC.ReadyWorthText(quests)
+	if #quests == 0 then return nil end
+
+	local maxed = GetMaxPlayerLevel and UnitLevel("player") >= GetMaxPlayerLevel()
+	local totalXP, totalMoney = 0, 0
+	for _, info in ipairs(quests) do
+		if not maxed then
+			local ok, xp = pcall(GetQuestLogRewardXP, info.questID)
+			if ok and xp then totalXP = totalXP + xp end
+		end
+		totalMoney = totalMoney + (GetQuestLogRewardMoney(info.questID) or 0)
+	end
+
+	local parts = {}
+	if totalXP > 0 then
+		local shown = BreakUpLargeNumbers and BreakUpLargeNumbers(totalXP) or totalXP
+		parts[#parts + 1] = string.format("%s XP", shown)
+	end
+	if totalMoney > 0 then
+		local coinText = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+		parts[#parts + 1] = coinText(totalMoney)
+	end
+	if #parts == 0 then return nil end
+
+	local text = string.format("%d ready: %s", #quests, table.concat(parts, ", "))
+	local xpMax = UnitXPMax("player")
+	if totalXP > 0 and xpMax > 0 and totalXP >= xpMax - UnitXP("player") then
+		text = text .. "\n|cff66ff66Enough to level up!|r"
+	end
+	return text
 end
 
 -- WoW Forever only: with no retail distance API there, a ready quest's turn-in
@@ -1076,8 +1098,16 @@ function RefreshList()
 	local cardHeight = UpdateCard(QTT.card, quests[currentDisplayIndex])
 	UpdateDots(#quests, currentDisplayIndex)
 
-	-- Window hugs its content: header, card, dots, footer.
-	QTT:SetHeight(BODY_TOP + XQC.BrandStyle.StyleLayout().bodyDrop + cardHeight + 24 + 28 + 16)
+	local worth = XQC.ReadyWorthText(quests)
+	local worthHeight = 0
+	QTT.worthText:SetShown(worth ~= nil)
+	if worth then
+		QTT.worthText:SetText(worth)
+		worthHeight = (QTT.worthText:GetStringHeight() or 12) + 8
+	end
+
+	-- Window hugs its content: header, card, dots, totals, footer.
+	QTT:SetHeight(BODY_TOP + XQC.BrandStyle.StyleLayout().bodyDrop + cardHeight + 24 + worthHeight + 28 + 16)
 end
 
 -------------------------------------------------
@@ -2977,6 +3007,17 @@ function CreateMainFrame()
 		QTT.dots[i] = dot
 	end
 
+	-- Totals for everything ready, under the dots.
+	local worthText = body:CreateFontString(nil, "OVERLAY")
+	worthText:SetFont(Brand.BODY_FONT_PATH_SEMIBOLD, 12, "")
+	worthText:SetTextColor(Brand.BODY_COLOR[1], Brand.BODY_COLOR[2], Brand.BODY_COLOR[3])
+	worthText:SetPoint("TOPLEFT", QTT.card, "BOTTOMLEFT", 0, -22)
+	worthText:SetPoint("TOPRIGHT", QTT.card, "BOTTOMRIGHT", 0, -22)
+	worthText:SetJustifyH("CENTER")
+	worthText:SetSpacing(2)
+	worthText:Hide()
+	QTT.worthText = worthText
+
 	-- Footer: Route All and the zone filter switch.
 	local routeAllBtn = Brand.MakeButton(body, "Route All", 90, 28, function() StartRoute() end)
 	routeAllBtn:SetPoint("BOTTOMLEFT", body, "BOTTOMLEFT", 0, 0)
@@ -3044,7 +3085,7 @@ end
 -- Compact icon (the default minimized-state display - see CompactStyle)
 -------------------------------------------------
 
--- The floating alert: the owl in a raised ring. Dim and quiet with nothing
+-- The floating alert: the gold owl, standing on its own. Dim and quiet with nothing
 -- ready; lit, pulsing, with a ready count the instant something is. Hovering
 -- lists what's ready, clicking opens the window. Separate from the minimap
 -- button (MinimapButton.lua), which stays fixed to the minimap.
@@ -3064,13 +3105,12 @@ function CreateCompactIcon()
 	local pos = XalsQuestCompassDB.iconPos or defaults.iconPos
 	icon:SetPoint("CENTER", UIParent, "CENTER", pos.x, pos.y)
 
-	-- Soft light behind the ring, in the skin's accent, pulsing while ready.
+	-- Soft blue light behind the owl, pulsing while ready.
 	local glow = icon:CreateTexture(nil, "BACKGROUND")
 	glow:SetTexture(textures .. "Glow")
 	glow:SetBlendMode("ADD")
 	glow:SetPoint("CENTER")
-	local h = Brand.HEADER_COLOR
-	glow:SetVertexColor(h[1] + (1 - h[1]) * 0.25, h[2] + (1 - h[2]) * 0.25, h[3] + (1 - h[3]) * 0.25)
+	glow:SetVertexColor(0.25, 0.71, 0.91)
 	glow:Hide()
 	icon.glow = glow
 
@@ -3083,32 +3123,23 @@ function CreateCompactIcon()
 	glowAlpha:SetSmoothing("IN_OUT")
 	icon.glowAnim = glowAnim
 
-	local ring = icon:CreateTexture(nil, "BORDER")
-	ring:SetTexture(textures .. "3D\\PillKnob")
-	ring:SetAllPoints()
-	ring:SetVertexColor(RingColor())
-	icon.ring = ring
-
-	-- The owl and its compass, cut from the addon's icon (the lettering under
-	-- them is left out) and rounded to sit inside the ring.
 	local owl = icon:CreateTexture(nil, "ARTWORK")
-	owl:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Icon.png")
-	owl:SetTexCoord(0.219, 0.781, 0.053, 0.615)
-	owl:SetPoint("CENTER")
+	owl:SetTexture(textures .. "FloatOwl")
+	owl:SetAllPoints()
 	icon.owl = owl
-	pcall(function()
-		local mask = icon:CreateMaskTexture()
-		mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-		mask:SetAllPoints(owl)
-		owl:AddMaskTexture(mask)
-	end)
 
 	local badge = CreateFrame("Frame", nil, icon)
 	badge:SetFrameLevel(icon:GetFrameLevel() + 2)
+	-- A blue count disc with a gold rim.
+	local badgeRim = badge:CreateTexture(nil, "BORDER")
+	badgeRim:SetTexture(textures .. "3D\\PillKnob")
+	badgeRim:SetAllPoints()
+	badgeRim:SetVertexColor(0.95, 0.80, 0.42)
 	local badgeDisc = badge:CreateTexture(nil, "ARTWORK")
 	badgeDisc:SetTexture(textures .. "3D\\PillKnob")
-	badgeDisc:SetAllPoints()
-	badgeDisc:SetVertexColor(RingColor())
+	badgeDisc:SetPoint("TOPLEFT", 2, -2)
+	badgeDisc:SetPoint("BOTTOMRIGHT", -2, 2)
+	badgeDisc:SetVertexColor(0.16, 0.55, 0.78)
 	local count = badge:CreateFontString(nil, "OVERLAY")
 	count:SetPoint("CENTER")
 	count:SetTextColor(1, 1, 1)
@@ -3122,7 +3153,6 @@ function CreateCompactIcon()
 	function icon:Layout(size)
 		self:SetSize(size, size)
 		self.glow:SetSize(size * 1.75, size * 1.75)
-		self.owl:SetSize(size * 0.79, size * 0.79)
 		local badgeSize = math.max(14, size * 0.4)
 		self.badge:SetSize(badgeSize, badgeSize)
 		self.badge:ClearAllPoints()
@@ -3216,7 +3246,6 @@ function XQC.UpdateCompactIcon(quests)
 	icon:Show()
 	icon:SetAlpha(ready and 1 or 0.7)
 	icon.owl:SetDesaturated(not ready)
-	icon.ring:SetDesaturated(not ready)
 	icon.badge:SetShown(ready)
 	icon.glow:SetShown(ready)
 	if ready then
