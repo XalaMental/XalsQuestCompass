@@ -17,12 +17,11 @@ local Brand = XQC.BrandStyle
 
 -- ── Update this block every release to match CHANGELOG.md ──────
 W.WHATS_NEW = {
-	date = "December 23, 2026",
-	intro = "The owl is gold now, and the quest window tells you what your turn-ins are worth.",
+	date = "December 29, 2026",
+	intro = "Point at the gold owl to see what your turn-ins are worth.",
 	sections = {
 		{ heading = "New", items = {
-			"A new zone alert: a gold owl with a blue glow and a count of the quests you can turn in. It greys out when nothing is ready.",
-			"The quest window adds up the XP and money waiting in your ready quests, and tells you when it's enough to level up.",
+			"Hover the zone alert to see the XP and money waiting in your ready quests, and whether it's enough to level up.",
 		} },
 	},
 }
