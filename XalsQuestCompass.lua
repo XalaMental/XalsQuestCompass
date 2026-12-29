@@ -3193,6 +3193,11 @@ function CreateCompactIcon()
 				end
 				GameTooltip:AddDoubleLine(q.title or "Quest", FormatDistance(q), 1, 1, 1, 0.6, 0.6, 0.6)
 			end
+			local worth = XQC.ReadyWorthText(quests)
+			if worth then
+				GameTooltip:AddLine(" ")
+				GameTooltip:AddLine(worth, 1, 0.82, 0, true)
+			end
 			GameTooltip:AddLine(" ")
 		end
 		GameTooltip:AddLine("Click to open", 0.6, 0.6, 0.6)
