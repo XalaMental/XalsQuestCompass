@@ -19,7 +19,7 @@ Classic Era and WoW Forever.
 
 Whenever the window is closed, a gold owl stays on screen. It is grey with
 nothing to hand in, and glows blue with a count when something is ready. Hover it
-for the list, click it to open the window, and drag it or set its position and
+for the list and what the ready quests are worth in XP and money, click it to open the window, and drag it or set its position and
 size in settings.
 
 ## Finding the turn-in
