@@ -1,5 +1,14 @@
 # Xal's Quest Compass - Changelog
 
+## 2.1.1 - December 29, 2026
+
+---
+
+Right after I added the line that adds up what your ready quests are worth, I realized I was making you open the window just to see it. So now you can just point at the gold owl and it shows you. Thanks for being a part of the Xal family.
+
+### 🆕 New
+- Hover the zone alert and it now shows what your ready quests are worth in XP and money, and tells you when it's enough to level up.
+
 ## 2.1.0 - December 23, 2026
 
 ---
