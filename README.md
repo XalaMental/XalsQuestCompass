@@ -18,7 +18,8 @@ Classic Era and WoW Forever.
 ## The zone alert
 
 Whenever the window is closed, a gold owl stays on screen. It is grey with
-nothing to hand in, and glows blue with a count when something is ready. Hover it
+nothing to hand in, and glows blue with a count when something is ready. The glow
+turns gold when handing everything in would level you up. Hover it
 for the list and what the ready quests are worth in XP and money, click it to open the window, and drag it or set its position and
 size in settings.
 
