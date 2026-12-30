@@ -1,5 +1,14 @@
 # Xal's Quest Compass - Changelog
 
+## 2.1.2 - December 30, 2026
+
+---
+
+I wanted the owl to tell you something worth knowing at a glance, so now when handing in everything you have ready would level you up, its glow turns gold instead of blue. No hovering, no opening the window, just a quick look. Thanks for being a part of the Xal family.
+
+### 🆕 New
+- The zone alert's glow turns gold when handing in every ready quest would level you up.
+
 ## 2.1.1 - December 29, 2026
 
 ---
