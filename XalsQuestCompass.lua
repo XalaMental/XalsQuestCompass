@@ -452,11 +452,24 @@ function XQC.ReadyWorthText(quests)
 	if #parts == 0 then return nil end
 
 	local text = string.format("%d ready: %s", #quests, table.concat(parts, ", "))
-	local xpMax = UnitXPMax("player")
-	if totalXP > 0 and xpMax > 0 and totalXP >= xpMax - UnitXP("player") then
+	if XQC.ReadyLevelsUp(quests) then
 		text = text .. "\n|cff66ff66Enough to level up!|r"
 	end
 	return text
+end
+
+-- True when handing in every quest in the list would level the player up.
+-- Always false at max level.
+function XQC.ReadyLevelsUp(quests)
+	if #quests == 0 then return false end
+	if GetMaxPlayerLevel and UnitLevel("player") >= GetMaxPlayerLevel() then return false end
+	local totalXP = 0
+	for _, info in ipairs(quests) do
+		local ok, xp = pcall(GetQuestLogRewardXP, info.questID)
+		if ok and xp then totalXP = totalXP + xp end
+	end
+	local xpMax = UnitXPMax("player")
+	return totalXP > 0 and xpMax > 0 and totalXP >= xpMax - UnitXP("player")
 end
 
 -- WoW Forever only: with no retail distance API there, a ready quest's turn-in
@@ -3105,7 +3118,8 @@ function CreateCompactIcon()
 	local pos = XalsQuestCompassDB.iconPos or defaults.iconPos
 	icon:SetPoint("CENTER", UIParent, "CENTER", pos.x, pos.y)
 
-	-- Soft blue light behind the owl, pulsing while ready.
+	-- Soft blue light behind the owl, pulsing while ready (gold when the ready
+	-- quests would level the player up - see UpdateCompactIcon).
 	local glow = icon:CreateTexture(nil, "BACKGROUND")
 	glow:SetTexture(textures .. "Glow")
 	glow:SetBlendMode("ADD")
@@ -3256,6 +3270,12 @@ function XQC.UpdateCompactIcon(quests)
 	if ready then
 		icon.count:SetText(#quests)
 		if not icon.glowAnim:IsPlaying() then icon.glowAnim:Play() end
+		-- Gold glow when handing everything in would level the player up.
+		if XQC.ReadyLevelsUp(quests) then
+			icon.glow:SetVertexColor(1, 0.82, 0.2)
+		else
+			icon.glow:SetVertexColor(0.25, 0.71, 0.91)
+		end
 	else
 		icon.glowAnim:Stop()
 	end
