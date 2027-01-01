@@ -17,11 +17,11 @@ local Brand = XQC.BrandStyle
 
 -- ── Update this block every release to match CHANGELOG.md ──────
 W.WHATS_NEW = {
-	date = "December 30, 2026",
-	intro = "The gold owl now glows gold when your turn-ins would level you up.",
+	date = "January 1, 2027",
+	intro = "Hover a quest card to see which reward choice sells for the most.",
 	sections = {
 		{ heading = "New", items = {
-			"The zone alert's glow turns gold when handing in every ready quest would level you up.",
+			"When a quest lets you pick one reward, the card's hover box lists each choice with what it sells for and marks the best one.",
 		} },
 	},
 }
