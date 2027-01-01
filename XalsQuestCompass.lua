@@ -380,6 +380,50 @@ end
 -- since it's known to have been pulled from at least one WoW version in the
 -- past (Classic) with no official replacement -- if it's ever unavailable here
 -- too, XP just quietly drops off the tooltip instead of breaking it.
+-- Lists each reward choice with what it sells for at a vendor and marks the
+-- best one. Every lookup is pcall-guarded: a price the game hasn't loaded yet
+-- just leaves that line without a price, and if nothing can be read at all the
+-- plain "Choose one of N rewards" line stands on its own.
+local function AddChoicePriceLines(tooltip, questID, numChoices)
+	local coinText = (C_CurrencyInfo and C_CurrencyInfo.GetCoinTextureString) or GetCoinTextureString
+	local rows, bestPrice, pricedCount = {}, 0, 0
+	for i = 1, numChoices do
+		local ok, name, texture, count = pcall(GetQuestLogChoiceInfo, i, questID)
+		if ok and name then
+			local price
+			if GetQuestLogItemLink and GetItemInfo then
+				local linkOk, link = pcall(GetQuestLogItemLink, "choice", i, questID)
+				if linkOk and link then
+					local infoOk, _, _, _, _, _, _, _, _, _, _, sellPrice = pcall(GetItemInfo, link)
+					if infoOk and sellPrice then
+						price = sellPrice * ((count and count > 0) and count or 1)
+						pricedCount = pricedCount + 1
+						if price > bestPrice then bestPrice = price end
+					end
+				end
+			end
+			rows[#rows + 1] = { name = name, texture = texture, price = price }
+		end
+	end
+	if pricedCount == 0 then return end
+
+	local bestCount = 0
+	for _, row in ipairs(rows) do
+		if row.price and row.price == bestPrice then bestCount = bestCount + 1 end
+	end
+	for _, row in ipairs(rows) do
+		local icon = row.texture and ("|T" .. row.texture .. ":16|t ") or ""
+		local best = bestPrice > 0 and bestCount == 1 and row.price == bestPrice
+		local priceText = row.price and (row.price > 0 and coinText(row.price) or "no sell value") or "price unknown"
+		local line = icon .. row.name .. "  -  " .. priceText
+		if best then
+			tooltip:AddLine(line .. "  |cff66ff66(best)|r", 1, 1, 1)
+		else
+			tooltip:AddLine(line, 0.8, 0.8, 0.8)
+		end
+	end
+end
+
 local function AddRewardPreviewLines(tooltip, questID)
 	local addedAny = false
 
@@ -410,6 +454,7 @@ local function AddRewardPreviewLines(tooltip, questID)
 	if numChoices > 1 then
 		tooltip:AddLine(string.format("Choose one of %d rewards", numChoices), 0.9, 0.9, 0.4)
 		addedAny = true
+		AddChoicePriceLines(tooltip, questID, numChoices)
 	elseif numChoices == 1 then
 		local itemName, itemTexture = GetQuestLogChoiceInfo(1, questID)
 		if itemName then
