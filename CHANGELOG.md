@@ -1,5 +1,14 @@
 # Xal's Quest Compass - Changelog
 
+## 2.1.3 - January 1, 2027
+
+---
+
+Picking between quest rewards always made me stop and wonder which one was actually worth the most, and all the card told you was "choose one of three." So now when you hover the card, each choice is listed with what it sells for, and the best one is marked. Thanks for being a part of the Xal family.
+
+### 🆕 New
+- When a quest lets you pick one reward, hovering the card lists each choice with its vendor price and marks the best one.
+
 ## 2.1.2 - December 30, 2026
 
 ---
